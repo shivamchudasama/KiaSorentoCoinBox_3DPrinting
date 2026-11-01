@@ -77,7 +77,7 @@ MAX_OPEN = 96           # lid first touches the tray at 97°
 POCKET_FILL_Z = 0.0     # fill starts this far forward of the hinge axis, at the underside
 STL_TOL, STL_ANG = 0.01, 0.1
 STL_WELD = 1e-4         # OCC meshes each face separately; weld so the STL is one closed shell
-STL_EDGE = 1.5          # target triangle edge on planar faces (OCC leaves them as long sliver fans)
+STL_EDGE = 1.5          # target triangle edge on flat faces (OCC leaves them as long sliver fans)
 STL_SAG = 0.01          # lid: curved faces get edges of sqrt(8 * STL_SAG * radius), at least STL_EDGE_MIN
 STL_EDGE_MIN = 0.2
 
@@ -428,175 +428,6 @@ def build_pip(tray, lid):
 
 
 # ---- output -----------------------------------------------------------------------
-def face_tessellation(shape):
-    """OCC tessellation welded into closed shells, with each triangle's B-rep face index and the
-    unit outward normal of every planar face."""
-    import numpy as np
-    shape.mesh(STL_TOL, STL_ANG)
-    verts, tris, fid, planes = [], [], [], {}
-    for i, f in enumerate(shape.Faces()):
-        # read the shape's triangulation as cadquery's tessellate() does; Face.tessellate() would
-        # re-mesh faces on their own and the shared edges would no longer match
-        loc = TopLoc_Location()
-        poly = BRep_Tool.Triangulation_s(f.wrapped, loc)
-        if poly is None:
-            continue
-        trsf = loc.Transformation()
-        t = np.array([[tr.Value(1), tr.Value(2), tr.Value(3)] for tr in poly.Triangles()]) - 1
-        if f.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
-            t = t[:, [0, 2, 1]]
-        tris.append(t + len(verts))
-        verts += [poly.Node(j).Transformed(trsf).Coord() for j in range(1, poly.NbNodes() + 1)]
-        fid += [i] * len(t)
-        if f.geomType() == "PLANE":
-            planes[i] = None
-    V, inv = np.unique(np.round(np.array(verts) / STL_WELD) * STL_WELD, axis=0, return_inverse=True)
-    F = inv.reshape(-1)[np.concatenate(tris)]
-    fid = np.array(fid)
-    keep = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
-    F, fid = F[keep], fid[keep]
-    for i in planes:
-        tv = V[F[fid == i]]
-        n = np.cross(tv[:, 1] - tv[:, 0], tv[:, 2] - tv[:, 0]).sum(0)
-        planes[i] = n / np.linalg.norm(n)
-    return V, F, fid, planes
-
-
-def remesh_planar(V, F, fid, planes, L=STL_EDGE, passes=6):
-    """Isotropic remesh of the planar faces to edge length ~L (Botsch & Kobbelt).
-
-    OCC triangulates a planar face from its boundary nodes only: fans of slivers up to the full
-    length of the lid. Viewers that average vertex normals then smear a fillet's tilt across the
-    whole face, which reads as a rough, washed-out surface. Long edges are split at their
-    midpoint (also where they border a curved face, which is only subdivided); collapses, flips
-    and smoothing act inside planar faces and stay in their plane. The surface is unchanged,
-    only its triangles are reshaped."""
-    import numpy as np
-    P = [np.array(p, float) for p in V]
-    T = [list(map(int, t)) for t in F]
-    TF = [int(i) for i in fid]
-    alive = [True] * len(T)
-    VT = [set() for _ in P]
-    for k, t in enumerate(T):
-        for v in t:
-            VT[v].add(k)
-    hi, lo = 4 / 3 * L, 4 / 5 * L
-
-    def tris_of(a, b):
-        return VT[a] & VT[b]
-
-    def nbrs(v):
-        return {w for k in VT[v] for w in T[k]} - {v}
-
-    def plane_of(v):
-        """Planar face index if v is interior to a planar face, else None."""
-        ids = {TF[k] for k in VT[v]}
-        i = ids.pop() if len(ids) == 1 else None
-        return i if i in planes else None
-
-    def area_n(a, b, c, n):
-        return np.dot(np.cross(P[b] - P[a], P[c] - P[a]), n) / 2
-
-    def elen(e):
-        return np.linalg.norm(P[e[0]] - P[e[1]])
-
-    def planar_edges():
-        return {(min(t[j], t[j - 1]), max(t[j], t[j - 1]))
-                for k, t in enumerate(T) if alive[k] and TF[k] in planes for j in range(3)}
-
-    def split(a, b):
-        m = len(P)
-        P.append((P[a] + P[b]) / 2)
-        VT.append(set())
-        for k in list(tris_of(a, b)):
-            t = T[k]
-            j = next(j for j in range(3) if {t[j], t[(j + 1) % 3]} == {a, b})
-            p, q, r = t[j], t[(j + 1) % 3], t[(j + 2) % 3]
-            T[k] = [p, m, r]
-            VT[q].discard(k)
-            VT[m].add(k)
-            T.append([m, q, r])
-            TF.append(TF[k])
-            alive.append(True)
-            for v in (m, q, r):
-                VT[v].add(len(T) - 1)
-
-    def collapse(u, v):
-        """Merge u (interior to a planar face) into v."""
-        i = plane_of(u)
-        shared = tris_of(u, v)
-        if i is None or len(shared) != 2:
-            return False
-        if nbrs(u) & nbrs(v) != {w for k in shared for w in T[k]} - {u, v}:  # link condition
-            return False
-        for k in VT[u] - shared:
-            t = [v if w == u else w for w in T[k]]
-            if area_n(*t, planes[i]) < 1e-4 or max(np.linalg.norm(P[v] - P[w]) for w in t) > hi:
-                return False
-        for k in shared:
-            alive[k] = False
-            for w in T[k]:
-                VT[w].discard(k)
-        for k in VT[u]:
-            T[k] = [v if w == u else w for w in T[k]]
-            VT[v].add(k)
-        VT[u] = set()
-        return True
-
-    def angle(o, x, y):
-        ex, ey = P[x] - P[o], P[y] - P[o]
-        return np.arctan2(np.linalg.norm(np.cross(ex, ey)), np.dot(ex, ey))
-
-    def flip(a, b):
-        """Swap edge ab of two triangles in one planar face if that makes it Delaunay."""
-        ks = tris_of(a, b)
-        if len(ks) != 2:
-            return False
-        k1, k2 = ks
-        if TF[k1] != TF[k2] or TF[k1] not in planes:
-            return False
-        if not any(T[k1][j] == a and T[k1][(j + 1) % 3] == b for j in range(3)):
-            k1, k2 = k2, k1
-        c = next(w for w in T[k1] if w not in (a, b))
-        d = next(w for w in T[k2] if w not in (a, b))
-        n = planes[TF[k1]]
-        if (tris_of(c, d) or len(VT[a]) <= 3 or len(VT[b]) <= 3
-                or angle(c, a, b) + angle(d, a, b) <= math.pi + 1e-9
-                or area_n(a, d, c, n) < 1e-6 or area_n(d, b, c, n) < 1e-6):
-            return False
-        VT[b].discard(k1)
-        VT[a].discard(k2)
-        T[k1], T[k2] = [a, d, c], [d, b, c]
-        VT[d].add(k1)
-        VT[c].add(k2)
-        return True
-
-    for _ in range(passes):
-        for e in sorted(planar_edges(), key=elen, reverse=True):
-            if elen(e) > hi and tris_of(*e):
-                split(*e)
-        for e in sorted(planar_edges(), key=elen):
-            if elen(e) < lo and tris_of(*e):
-                collapse(*e) or collapse(*e[::-1])
-        for _ in range(20):
-            if not sum(flip(*e) for e in planar_edges()):
-                break
-        for v in range(len(P)):  # tangential smoothing; all neighbours lie in the same plane
-            i = plane_of(v) if VT[v] else None
-            if i is None:
-                continue
-            old, n = P[v], planes[i]
-            c = np.mean([P[w] for w in nbrs(v)], axis=0) - old
-            P[v] = old + c - np.dot(c, n) * n
-            if any(area_n(*T[k], n) < 1e-6 for k in VT[v]):
-                P[v] = old
-
-    T = np.array([t for k, t in enumerate(T) if alive[k]])
-    TF = np.array([f for k, f in enumerate(TF) if alive[k]])
-    used, T = np.unique(T, return_inverse=True)
-    return np.array(P)[used], T.reshape(-1, 3), TF
-
-
 def _sub(a, b):
     return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
@@ -891,43 +722,24 @@ def cad_distance(shape, pts):
     return out
 
 
-def mesh_part(shape, name, smooth):
-    """Closed triangle mesh of one body: the lid fully remeshed (surface_mesh), the tray with
-    OCC's mesh and its planar faces remeshed (remesh_planar; surface_mesh would take minutes)."""
+def mesh_part(shape, name):
+    """Closed, curvature-adaptive triangle mesh of one body (surface_mesh), checked against the CAD.
+    Used for the tray too: OCC's own mesh of its gently curved front, back and base rounds is
+    long slivers that viewers shade as wedge-shaped facets (about 3 min per tray)."""
     import numpy as np
     import trimesh
-    if smooth:
-        V, F, fid = surface_mesh(shape)
-        m = trimesh.Trimesh(V, F, process=False)
-        m.metadata["fid"] = fid  # B-rep face of each triangle, for leather()
-        rng = np.random.default_rng(0)
-        dv = max(cad_distance(shape, V[rng.choice(len(V), 150, replace=False)]))
-        dc = cad_distance(shape, m.triangles_center[rng.choice(len(F), 300, replace=False)])
-        e = np.linalg.norm(V[F][:, [1, 2, 0]] - V[F], axis=2)
-        q = 4 * math.sqrt(3) * m.area_faces / (e ** 2).sum(1)
-        check(dv < 1e-6 and max(dc) < 2 * STL_SAG and e.max() < 2 * STL_EDGE,
-              f"{name}: curvature-adaptive mesh - {len(F)} triangles, median quality {np.median(q):.2f}, "
-              f"longest edge {e.max():.2f} mm, vertices on the CAD surface (sampled, max {dv:.0e} mm), "
-              f"chord sag max {max(dc):.3f} / mean {np.mean(dc):.4f} mm (sampled)")
-        return m
-    V, F, fid, planes = face_tessellation(shape)
-    occ_vol = trimesh.Trimesh(V, F, process=False).volume
-    V, F, fid = remesh_planar(V, F, fid, planes)
+    V, F, fid = surface_mesh(shape)
     m = trimesh.Trimesh(V, F, process=False)
-    ok = m.nondegenerate_faces()
-    m.update_faces(ok)
-    fid = fid[ok]
-    m.remove_unreferenced_vertices()
-    # remeshing must not move the surface: volume as tessellated, planar vertices on their plane
-    pl = np.isin(fid, list(planes))
-    off = max(abs(np.dot(m.vertices[m.faces[fid == i]].reshape(-1, 3) - m.vertices[m.faces[fid == i][0, 0]],
-                         n)).max() for i, n in planes.items() if np.any(fid == i))
-    e = np.linalg.norm(m.vertices[m.faces][:, [1, 2, 0]] - m.vertices[m.faces], axis=2)
+    m.metadata["fid"] = fid  # B-rep face of each triangle, for leather()
+    rng = np.random.default_rng(0)
+    dv = max(cad_distance(shape, V[rng.choice(len(V), 150, replace=False)]))
+    dc = cad_distance(shape, m.triangles_center[rng.choice(len(F), 300, replace=False)])
+    e = np.linalg.norm(V[F][:, [1, 2, 0]] - V[F], axis=2)
     q = 4 * math.sqrt(3) * m.area_faces / (e ** 2).sum(1)
-    check(abs(m.volume - occ_vol) < 1e-6 * occ_vol and off < 2 * STL_WELD and e[pl].max() < 2.5 * STL_EDGE,
-          f"{name}: planar faces remeshed - longest edge {e[pl].max():.2f} mm, median quality "
-          f"{np.median(q[pl]):.2f}, surface unchanged (dV {m.volume - occ_vol:+.1e} mm3, "
-          f"off-plane {off:.0e} mm = weld rounding)")
+    check(dv < 1e-6 and max(dc) < 2 * STL_SAG and e.max() < 2 * STL_EDGE,
+          f"{name}: curvature-adaptive mesh - {len(F)} triangles, median quality {np.median(q):.2f}, "
+          f"longest edge {e.max():.2f} mm, vertices on the CAD surface (sampled, max {dv:.0e} mm), "
+          f"chord sag max {max(dc):.3f} / mean {np.mean(dc):.4f} mm (sampled)")
     return m
 
 
@@ -1022,7 +834,7 @@ def top_outline(m, top, pose):
 
 
 def leather(m, shape, pose, stitched, label):
-    """Texture the flat top of the lid mesh `m` (from mesh_part(shape, ..., smooth=True)).
+    """Texture the flat top of the lid mesh `m` (from mesh_part).
 
     Each top-face triangle is split into k x k sub-triangles (edge ~TEX_EDGE); the non-top
     triangles along the face outline are fanned from their centroid through the new outline
@@ -1185,9 +997,9 @@ TIMELINES = {
           (4.6, MAX_OPEN, 0), (5.2, MAX_OPEN, 0), (6.0, PIP_POSE, 0)]),
         ("open/close", OPEN_CLOSE)],
 }
-GLB_TOL, GLB_ANG = 0.02, 0.15
 GLB_SHARP = 60          # textured lid: shade smoothly across edges flatter than this (the grain's
                         # creases stay below; the stitch walls and the body's edges stay crisp)
+GLB_SHARP_TRAY = 30     # tray: no grain, so its 45° lead-ins and chamfers stay crisp too
 GLB_FPS = 30
 
 
@@ -1215,7 +1027,7 @@ def lid_quat(angle):
 def write_glb(path, tray, lid, timelines, lid_mesh):
     """Tray mesh + lid mesh under a pivot node on the hinge axis; the animations rotate and
     lift that pivot. Units are metres, +Y up, as glTF expects (the model is already Y-up).
-    The tray is tessellated from the CAD; the lid is `lid_mesh`, the textured closed-lid mesh
+    `tray` is the tray's STL mesh; the lid is `lid_mesh`, the textured closed-lid mesh
     (`lid`, its CAD body, is the reference for check_glb)."""
     import json
     import struct
@@ -1240,18 +1052,10 @@ def write_glb(path, tray, lid, timelines, lid_mesh):
         accessors.append(acc)
         return len(accessors) - 1
 
-    def mesh(shape, origin):
-        if isinstance(shape, trimesh.Trimesh):
-            # one welded mesh: unweld it at sharp edges, or averaged normals would round them
-            t = trimesh.graph.smooth_shade(shape, angle=math.radians(GLB_SHARP))
-            v, f, n = (t.vertices - origin) / 1000.0, t.faces.astype(np.uint32), t.vertex_normals
-        else:
-            # OCC tessellates face by face without sharing vertices, so averaged normals stay
-            # smooth inside each CAD face and edges between faces stay sharp
-            verts, tris = shape.tessellate(GLB_TOL, GLB_ANG)
-            v = (np.array([p.toTuple() for p in verts]) - origin) / 1000.0
-            f = np.array(tris, dtype=np.uint32)
-            n = trimesh.Trimesh(v, f, process=False).vertex_normals
+    def mesh(m, origin, sharp):
+        # one welded mesh: unweld it at sharp edges, or averaged normals would round them
+        t = trimesh.graph.smooth_shade(m, angle=math.radians(sharp))
+        v, f, n = (t.vertices - origin) / 1000.0, t.faces.astype(np.uint32), t.vertex_normals
         return {"attributes": {"POSITION": add(v.astype(np.float32), "VEC3", 5126, 34962, True),
                                "NORMAL": add(n.astype(np.float32), "VEC3", 5126, 34962)},
                 "indices": add(f.reshape(-1), "SCALAR", 5125, 34963)}
@@ -1273,8 +1077,8 @@ def write_glb(path, tray, lid, timelines, lid_mesh):
             {"name": "lid", "pbrMetallicRoughness": {"baseColorFactor": [*LID_RGB, 1],
                                                      "metallicFactor": 0, "roughnessFactor": 0.5}},
         ],
-        "meshes": [{"name": "tray", "primitives": [{**mesh(tray, np.zeros(3)), "material": 0}]},
-                   {"name": "lid", "primitives": [{**mesh(lid_mesh, axis), "material": 1}]}],
+        "meshes": [{"name": "tray", "primitives": [{**mesh(tray, np.zeros(3), GLB_SHARP_TRAY), "material": 0}]},
+                   {"name": "lid", "primitives": [{**mesh(lid_mesh, axis, GLB_SHARP), "material": 1}]}],
         "animations": [],
     }
     for anim_name, keys in timelines:
@@ -1355,10 +1159,10 @@ def export(name, tray, lid, pose):
     asm.add(lid_pose, name="lid", color=cq.Color(0.85, 0.55, 0.25))
     asm.export(str(d / f"coin_{name}.step"))
     pip = name == "print_in_place"
-    tray_m = mesh_part(tray, "tray", False)
+    tray_m = mesh_part(tray, "tray")
     if not pip:
         write_stl(d / f"coin_{name}_tray.stl", [(tray_m, tray.Volume())])
-    lid_m = mesh_part(lid_pose, "lid", True)
+    lid_m = mesh_part(lid_pose, "lid")
     for style in LEATHER:
         tex, removed, outline = leather(lid_m, lid_pose, pose if pip else 0, style == "stitched", f"lid {style}")
         lid_part = [(tex, lid_pose.Volume() - removed)]
@@ -1369,7 +1173,7 @@ def export(name, tray, lid, pose):
             tex = trimesh.Trimesh((tex.vertices - A) @ lid_frame(pose) + A, tex.faces, process=False)
         else:
             write_stl(d / f"coin_{name}_lid_{style}.stl", lid_part)
-        write_glb(d / f"coin_{name}_{style}.glb", tray, lid, TIMELINES[name], tex)
+        write_glb(d / f"coin_{name}_{style}.glb", tray_m, lid, TIMELINES[name], tex)
     render(d / f"coin_{name}_hinge.png", tray, lid, name, pose)
     render_leather(d / f"coin_{name}_leather.png", outline, name)
 
