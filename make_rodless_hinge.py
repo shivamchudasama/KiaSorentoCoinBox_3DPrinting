@@ -27,6 +27,7 @@ from pathlib import Path
 import cadquery as cq
 from cadquery import Vector as V
 from OCP.BRep import BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
 from OCP.Bnd import Bnd_Box
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
@@ -96,6 +97,19 @@ STITCH_INSET = 3.0      # stitch line distance from the face edge
 STITCH_LEN, STITCH_GAP = 2.0, 1.2
 STITCH_W = 0.6
 STITCH_DEPTH = 0.45
+
+# coin slots: four round bores in the tray, numbered -X to +X, each leaning ~8° in X (lean kept).
+# Original (measured perpendicular to the lean): Ø24.86 / 21.82 / 18.52 / 19.66 (US coins + 0.6).
+SLOT_D = (28.0, 24.2, 23.0, 26.0)       # new diameters: Indian coins + ~0.8 clearance
+SLOT_KEEP = ((-1, 1), (1, 1), (-1, 1), (1, 1))   # (x, z) side of each slot whose edge stays put;
+                                        # it grows the other way: ends inward, middle pair apart
+                                        # from each other, all toward the front (-Z)
+SLOT_DZ = (0.0, 0.8, 0.0, 0.0)          # then shifted back (+Z): slot 2 would leave 1.5 mm in front
+                                        # (to the small pocket) but 3.0 behind; this evens them
+SLOT_SEED = ((-71, 0, 12.4), (-12, 4, 10.9), (11, 5.5, 9.3), (74, 2.5, 9.8))   # rough floor x, z, r
+SLOT_CHAMFER = 0.8      # 45° at the rim, replaces the original edge round
+SLOT_RIM_H, SLOT_RIM_W = 3.0, 2.8   # extent (height, width) of the original slots' rim rounds
+SLOT_MIN_WALL = 1.5
 
 FAILS = []
 
@@ -282,6 +296,223 @@ def shrink_pocket(tray, lid):
     check(g >= g0 - 1e-3, f"pocket fill clears the tray through 2-{MAX_OPEN}° (min gap {g:.3f} mm at {at}°, "
                           f"closed {g0:.3f} mm); pocket left open {z0 - pb.zmin:.2f} mm from the hinge edge")
     return lid
+
+
+# ---- common: resize the coin slots ----------------------------------------------------
+def fit_circle(u, v):
+    """Least-squares circle through points (u, v): centre u, centre v, radius."""
+    import numpy as np
+    A = np.c_[2 * u, 2 * v, np.ones(len(u))]
+    cu, cv, k = np.linalg.lstsq(A, u * u + v * v, rcond=None)[0]
+    return cu, cv, math.sqrt(k + cu * cu + cv * cv)
+
+
+class Slot:
+    """A coin slot bore: radius r, leaning `lean` rad from +Y toward +X, axis through
+    (x0, y0, z0) where y0 is the slot floor. Fitted to the tray's horizontal sections."""
+
+    def __init__(self, levels, seed, y0):
+        import numpy as np
+        self.y0 = y0
+        x0, z0, r = seed
+        cs, on = [], []
+        for y, p in levels:   # circle per level, following the centre up the lean
+            cx, cz, rr = (x0, z0, r) if not cs else (cs[-1][1] + (cs[-1][1] - cs[-2][1] if len(cs) > 1 else 0),
+                                                       cs[-1][2], cs[-1][3])
+            for band in (1.0, 0.5, 0.2, 0.1):
+                sel = abs(np.hypot(p[:, 0] - cx, p[:, 1] - cz) - rr) < band
+                cx, cz, rr = fit_circle(p[sel, 0], p[sel, 1])
+            cs.append((y - y0, cx, cz, rr))
+            on.append(np.c_[np.full(sel.sum(), y - y0), p[sel]])
+        cs, on = np.array(cs), np.vstack(on)
+        k, self.x0 = np.polyfit(cs[:, 0], cs[:, 1], 1)
+        self.lean = math.atan(k)
+        self.z_drift = np.ptp(cs[:, 2])
+        # radius square to the lean: each point against its own level's axis point
+        u = (on[:, 1] - self.x0 - on[:, 0] * k) * math.cos(self.lean)
+        a, self.z0, self.r = fit_circle(u, on[:, 2])
+        self.x0 += a / math.cos(self.lean)
+        res = np.hypot(u - a, on[:, 2] - self.z0) - self.r
+        self.n, self.rms, self.dev = len(res), math.sqrt((res * res).mean()), abs(res).max()
+
+    def moved(self, d, keep, dz=0.0):
+        """Same lean, diameter d, the edges on the `keep` (x, z) sides held in place, then dz in Z."""
+        s = Slot.__new__(Slot)
+        s.__dict__.update(self.__dict__)
+        s.r = d / 2
+        sx, sz = keep
+        s.x0 = self.x0 + sx * (self.r - s.r) / math.cos(self.lean)
+        s.z0 = self.z0 + sz * (self.r - s.r) + dz
+        return s
+
+    def dir(self):
+        return V(math.sin(self.lean), math.cos(self.lean), 0)
+
+    def at(self, y):
+        """Axis point at height y."""
+        return V(self.x0 + (y - self.y0) * math.tan(self.lean), y, self.z0)
+
+    def solid(self, y1, r=None, chamfer=0.0, y_rim=None):
+        """The bore from the floor to y1, flat ends (cut by planes, not square to the axis);
+        with a 45° chamfer of size `chamfer` (measured level) where it meets the plane y_rim.
+        The chamfer is ruled between two level ellipses, the bore's own level section and that
+        grown by the chamfer, so it is even all round (a cone square to the lean would start
+        r * sin(lean) higher on one side than the other)."""
+        r = self.r if r is None else r
+        ya = self.y0 - 3
+        length = (y1 + 3 - ya) / math.cos(self.lean)
+        s = cq.Solid.makeCylinder(r, length, self.at(ya), self.dir())
+        if chamfer:
+            def level(y, grow):
+                return cq.Wire.makeEllipse(r / math.cos(self.lean) + grow, r + grow, self.at(y),
+                                           V(0, 1, 0), V(1, 0, 0))
+            yc = y_rim - chamfer
+            # the lower ellipse sits 0.01 inside the bore so no faces coincide
+            s = s.fuse(cq.Solid.makeLoft([level(yc, -0.01), level(y1 + 0.5, y1 + 0.5 - yc)], True))
+        return s.intersect(box(-200, 200, self.y0, y1, -200, 200))
+
+
+def sections(solid, ys, step=0.2):
+    """Horizontal sections of `solid`: [(y, [polyline (n, 2) in x, z, ...]), ...]."""
+    import numpy as np
+    out = []
+    for y in ys:
+        sec = BRepAlgoAPI_Section(solid.wrapped, cq.Face.makePlane(400, 400, V(0, y, 0), V(0, 1, 0)).wrapped)
+        sec.Build()
+        lines = [np.array([(q.x, q.z) for q in e.positions(np.linspace(0, 1, max(3, int(e.Length() / step))))])
+                 for e in cq.Shape.cast(sec.Shape()).Edges()]
+        assert lines, f"no section at Y {y}"
+        out.append((y, lines))
+    return out
+
+
+def slot_wall(secs, s):
+    """Thinnest wall around slot s, from rays cast out of its axis in horizontal sections, square
+    to the lean. A ray meets wall where its first hit is the bore; the wall runs to its next hit.
+    Each stretch of wall tapers to nothing at its ends, the pointed tips where the bore opens into
+    the tray's cavity (as in the original); only the thinnest point between those tapers counts.
+    Returns (thickness, where)."""
+    import numpy as np
+    phi = np.radians(np.arange(0, 360, 0.5))
+    ray = np.c_[np.cos(phi), np.sin(phi)]
+    c = math.cos(s.lean)
+    best = (math.inf, "")
+    for y, lines in secs:
+        a = s.at(y)
+        seg = np.vstack([np.stack([ln[:-1], ln[1:]], 1) for ln in lines])
+        p0 = np.c_[(seg[:, 0, 0] - a.x) * c, seg[:, 0, 1] - a.z]
+        e = np.c_[(seg[:, 1, 0] - a.x) * c, seg[:, 1, 1] - a.z] - p0
+        keep = np.hypot(*p0.T) < s.r + 12   # thicker walls than ~10 mm don't matter
+        p0, e = p0[keep], e[keep]
+        den = ray[:, None, 0] * e[None, :, 1] - ray[:, None, 1] * e[None, :, 0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (p0[:, 0] * e[:, 1] - p0[:, 1] * e[:, 0])[None, :] / den
+            u = (p0[None, :, 0] * ray[:, None, 1] - p0[None, :, 1] * ray[:, None, 0]) / den
+        t = np.where((abs(den) > 1e-12) & (u >= -1e-9) & (u <= 1 + 1e-9) & (t > 1e-6), t, np.inf)
+        t1 = t.min(1)
+        t2 = np.where(t > t1[:, None] + 0.01, t, np.inf).min(1)
+        wall = (abs(t1 - s.r) < 0.05) & np.isfinite(t2)
+        w = np.where(wall, t2 - np.where(wall, t1, 0), np.nan)
+        if wall.all():
+            runs = [np.arange(len(w))]
+        else:
+            k0 = int(np.argmin(wall))                # start the scan on a ray that misses the wall
+            idx = np.roll(np.arange(len(w)), -k0)
+            runs, cur = [], []
+            for k in idx:
+                if wall[k]:
+                    cur.append(k)
+                elif cur:
+                    runs.append(np.array(cur))
+                    cur = []
+            if cur:
+                runs.append(np.array(cur))
+        for run in runs:
+            ww = w[run]
+            lo, hi = 0, len(ww) - 1
+            if not wall.all():
+                while lo < hi and ww[lo + 1] >= ww[lo] - 0.02:   # taper from the tip at each end
+                    lo += 1
+                while hi > lo and ww[hi - 1] >= ww[hi] - 0.02:
+                    hi -= 1
+                if lo >= hi:
+                    continue
+            k = run[lo + int(np.argmin(ww[lo:hi + 1]))]
+            if w[k] < best[0]:
+                x, z = a.x + ray[k, 0] * t1[k] / c, a.z + ray[k, 1] * t1[k]
+                best = (w[k], f"x={x:.1f} y={y:.1f} z={z:.1f}")
+    return best
+
+
+def slot_faces(solid, s):
+    """Faces of `solid` on the cylinder of slot s."""
+    out = []
+    for f in solid.Faces():
+        if f.geomType() != "CYLINDER":
+            continue
+        c = BRepAdaptor_Surface(f.wrapped).Cylinder()
+        d, p = c.Axis().Direction(), c.Axis().Location()
+        q = s.at(p.Y())
+        if (abs(c.Radius() - s.r) < 1e-4 and abs(abs(d.X()) - abs(math.sin(s.lean))) < 1e-6
+                and abs(p.X() - q.x) < 1e-3 and abs(p.Z() - q.z) < 1e-3):
+            out.append(f)
+    return out
+
+
+def resize_slots(tray):
+    """Re-bore the four coin slots at SLOT_D, keeping their lean and the SLOT_KEEP edges.
+    Held on two sides, a slot outgrows its old bore everywhere but in the corner between them,
+    where a sliver of the old bore would stay, and the new rim chamfer is narrower than the old
+    rim round; both are filled first, so the new slot is one clean circle with an even chamfer."""
+    import numpy as np
+    print("resize coin slots")
+    floors = [f for f in tray.Faces() if f.geomType() == "PLANE" and f.normalAt().y > 0.999]
+    y_rim = max(floors, key=lambda f: f.Area()).Center().y
+    levels = [(y, np.vstack(lines)) for y, lines in sections(tray, np.arange(1, 19.5, 1.5))]
+    tray0, bb0, slots, olds = tray, tray.BoundingBox(), [], []
+    # the tray's level section just under the slots' rim rounds, extruded up to the rim
+    y_top = y_rim - SLOT_RIM_H
+    plate = tray.intersect(cq.Face.makePlane(400, 400, V(0, y_top - 0.3, 0), V(0, 1, 0)))
+    top = cq.Compound.makeCompound([cq.Solid.extrudeLinear(f, V(0, SLOT_RIM_H + 0.3, 0)) for f in plate.Faces()])
+    for i, (d, keep, dz, seed) in enumerate(zip(SLOT_D, SLOT_KEEP, SLOT_DZ, SLOT_SEED), 1):
+        fl = [f for f in floors if (b := f.BoundingBox()).xmin < seed[0] < b.xmax and b.zmin < seed[1] < b.zmax
+              and abs(b.ymin) < 5]
+        y0 = max(f.Center().y for f in fl)
+        old = Slot(levels, seed, y0)   # the bores run straight from the floor (Y 0) to Y 20
+        check(old.rms < 0.03 and old.n > 500 and old.z_drift < 0.05,
+              f"slot {i}: found the old bore Ø{2 * old.r:.3f}, lean {math.degrees(old.lean):+.2f}°, "
+              f"floor at Y {y0:.2f} ({old.n} pts, rms {old.rms:.4f}, max {old.dev:.3f} mm)")
+        new = old.moved(d, keep, dz)
+        y1 = y_rim + 0.1
+        # Fill what the new bore leaves of the old one (only in the kept corner: everywhere else
+        # the new bore holds the old one plus 0.8 mm), and the old bore's rim round wherever the
+        # tray is solid just under it, else the new chamfer leaves thin lips of the round standing.
+        # The section under the round is extruded straight up but the bore leans, so the ring
+        # within 0.8 mm of the old bore is added too. (The fill overlaps the new bore 0.05 mm:
+        # coincident faces upset the cut that follows.)
+        slab = box(-200, 200, y_top - 0.3, y_rim, -200, 200)
+        rim = old.solid(y_rim, r=old.r + SLOT_RIM_W).intersect(top.fuse(old.solid(y_rim, r=old.r + 0.8)))
+        fill = (old.solid(y_rim, r=old.r + 0.1).fuse(rim.intersect(slab))
+                .cut(new.solid(y1, r=new.r - 0.05)))
+        if fill.Volume() > 1e-3:
+            tray = boolean("fuse", tray, fill, f"slot {i} old bore + rim round fill")
+        tray = boolean("cut", tray, new.solid(y1, chamfer=SLOT_CHAMFER, y_rim=y_rim),
+                       f"slot {i} Ø{2 * old.r:.2f} -> Ø{d:.2f}")
+        check(bool(slot_faces(tray, new)),
+              f"slot {i}: new bore Ø{d:.2f} at the old lean {math.degrees(new.lean):+.2f}°, "
+              f"floor centre x {new.x0:+.2f} z {new.z0:+.2f} (was {old.x0:+.2f}, {old.z0:+.2f})")
+        slots.append(new)
+        olds.append(old)
+    bb = tray.BoundingBox()
+    check(all(abs(getattr(bb, k) - getattr(bb0, k)) < 1e-3 for k in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")),
+          "slots: tray outline unchanged")
+    ys = [y0 + 0.3, y0 + 1, 2.5, 5, 10, 15, 19, y_rim - SLOT_CHAMFER - 0.4]
+    secs, secs0 = sections(tray, ys), sections(tray0, ys)
+    for i, (s, o) in enumerate(zip(slots, olds), 1):
+        g, where = slot_wall(secs, s)
+        check(g >= SLOT_MIN_WALL, f"slot {i}: thinnest wall {g:.2f} mm (min {SLOT_MIN_WALL}, "
+                                  f"original slot {slot_wall(secs0, o)[0]:.2f}) at {where}")
+    return tray
 
 
 # ---- pins and sockets (built for +X, mirrored) --------------------------------------
@@ -1290,6 +1521,7 @@ def main(argv):
     H = Hinge(tray, lid)
     print(H)
     tray, lid = fill_old_bores(tray, lid)
+    tray = resize_slots(tray)
     lid = shrink_pocket(tray, lid)
     for n in names:
         t, l, pose = BUILDERS[n](tray, lid)

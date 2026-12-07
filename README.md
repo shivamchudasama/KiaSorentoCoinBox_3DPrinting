@@ -14,6 +14,10 @@ A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray 
 
 The lid opens to 96° in every variant.
 
+## Coin slots
+
+The original tray's four coin slots are sized for US coins (Ø24.86 / 21.82 / 18.52 / 19.66 mm, left to right). Here they are re-bored for Indian coins at **Ø28 / 24.2 / 23 / 26 mm**, about 0.8 mm larger than the coins. Each slot keeps its original 8° lean. The two end slots stay against the end walls and grow toward the middle. The two middle slots keep the wall between them and grow apart. Every slot grows toward the front, and the rim gets a 0.8 mm chamfer. All walls stay at least 1.6 mm thick. To fit different coins, change `SLOT_D` in the script.
+
 ## Lid texture
 
 The lid's flat top is debossed with a leather texture in one of two styles:
