@@ -109,6 +109,8 @@ SLOT_DZ = (0.0, 0.8, 0.0, 0.0)          # then shifted back (+Z): slot 2 would l
 SLOT_SEED = ((-71, 0, 12.4), (-12, 4, 10.9), (11, 5.5, 9.3), (74, 2.5, 9.8))   # rough floor x, z, r
 SLOT_CHAMFER = 0.8      # 45° at the rim, replaces the original edge round
 SLOT_RIM_H, SLOT_RIM_W = 3.0, 2.8   # extent (height, width) of the original slots' rim rounds
+SLOT_WRAP = 240.0       # degrees of each bore walled round; the rest is the mouth into the cavity
+SLOT_HORN_T = 2.0       # thickness of the wall added either side of the mouth to get there
 SLOT_MIN_WALL = 1.5
 
 FAILS = []
@@ -386,32 +388,47 @@ def sections(solid, ys, step=0.2):
     return out
 
 
+def slot_rays(lines, s, y, step=0.5):
+    """Rays out of slot s's axis at height y, square to the lean, against a section's polylines:
+    ray directions, first and second hit distances, and which rays meet wall (first hit on the
+    bore)."""
+    import numpy as np
+    phi = np.radians(np.arange(0, 360, step))
+    ray = np.c_[np.cos(phi), np.sin(phi)]
+    c = math.cos(s.lean)
+    a = s.at(y)
+    seg = np.vstack([np.stack([ln[:-1], ln[1:]], 1) for ln in lines])
+    p0 = np.c_[(seg[:, 0, 0] - a.x) * c, seg[:, 0, 1] - a.z]
+    e = np.c_[(seg[:, 1, 0] - a.x) * c, seg[:, 1, 1] - a.z] - p0
+    keep = np.hypot(*p0.T) < s.r + 30
+    p0, e = p0[keep], e[keep]
+    den = ray[:, None, 0] * e[None, :, 1] - ray[:, None, 1] * e[None, :, 0]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (p0[:, 0] * e[:, 1] - p0[:, 1] * e[:, 0])[None, :] / den
+        u = (p0[None, :, 0] * ray[:, None, 1] - p0[None, :, 1] * ray[:, None, 0]) / den
+    t = np.where((abs(den) > 1e-12) & (u >= -1e-9) & (u <= 1 + 1e-9) & (t > 1e-6), t, np.inf)
+    t1 = t.min(1)
+    t2 = np.where(t > t1[:, None] + 0.01, t, np.inf).min(1)
+    return ray, t1, t2, abs(t1 - s.r) < 0.05
+
+
+def slot_wrap(secs, s):
+    """Least angle (°) of slot s's bore that has wall round it, over the sections."""
+    return min(slot_rays(lines, s, y)[3].sum() * 0.5 for y, lines in secs)
+
+
 def slot_wall(secs, s):
     """Thinnest wall around slot s, from rays cast out of its axis in horizontal sections, square
     to the lean. A ray meets wall where its first hit is the bore; the wall runs to its next hit.
-    Each stretch of wall tapers to nothing at its ends, the pointed tips where the bore opens into
-    the tray's cavity (as in the original); only the thinnest point between those tapers counts.
-    Returns (thickness, where)."""
+    Each stretch of wall may taper to nothing at its ends, the pointed tips where the bore opens
+    into the tray's cavity (as in the original); only the thinnest point between those tapers
+    counts. Returns (thickness, where)."""
     import numpy as np
-    phi = np.radians(np.arange(0, 360, 0.5))
-    ray = np.c_[np.cos(phi), np.sin(phi)]
     c = math.cos(s.lean)
     best = (math.inf, "")
     for y, lines in secs:
         a = s.at(y)
-        seg = np.vstack([np.stack([ln[:-1], ln[1:]], 1) for ln in lines])
-        p0 = np.c_[(seg[:, 0, 0] - a.x) * c, seg[:, 0, 1] - a.z]
-        e = np.c_[(seg[:, 1, 0] - a.x) * c, seg[:, 1, 1] - a.z] - p0
-        keep = np.hypot(*p0.T) < s.r + 12   # thicker walls than ~10 mm don't matter
-        p0, e = p0[keep], e[keep]
-        den = ray[:, None, 0] * e[None, :, 1] - ray[:, None, 1] * e[None, :, 0]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t = (p0[:, 0] * e[:, 1] - p0[:, 1] * e[:, 0])[None, :] / den
-            u = (p0[None, :, 0] * ray[:, None, 1] - p0[None, :, 1] * ray[:, None, 0]) / den
-        t = np.where((abs(den) > 1e-12) & (u >= -1e-9) & (u <= 1 + 1e-9) & (t > 1e-6), t, np.inf)
-        t1 = t.min(1)
-        t2 = np.where(t > t1[:, None] + 0.01, t, np.inf).min(1)
-        wall = (abs(t1 - s.r) < 0.05) & np.isfinite(t2)
+        ray, t1, t2, wall = slot_rays(lines, s, y)
         w = np.where(wall, t2 - np.where(wall, t1, 0), np.nan)
         if wall.all():
             runs = [np.arange(len(w))]
@@ -459,6 +476,37 @@ def slot_faces(solid, s):
     return out
 
 
+def slot_horns(s, mouth, y_lo, y_hi):
+    """Wall SLOT_HORN_T thick round slot s from the mouth's edges (SLOT_WRAP of wall) to 90° from
+    the mouth's centre `mouth` (°, square to the lean: 0 = +X), with round tips, plus the bore's
+    floor disc below its floor; from y_lo to y_hi. Overlaps the bore (0.05 mm in, 0.3 mm up), to be
+    re-bored."""
+    import numpy as np
+    h, t, r = 180 - SLOT_WRAP / 2, SLOT_HORN_T, s.r
+    ya, L = -40, 100   # built round the Y axis, then leaned and placed
+
+    def cyl(rr, x=0.0, z=0.0):
+        return cq.Solid.makeCylinder(rr, L, V(x, ya, z), V(0, 1, 0))
+
+    ring = cyl(r + t).cut(cyl(r - 0.05))
+    out = []
+    for a0, a1 in ((mouth + h, mouth + 90), (mouth - 90, mouth - h)):
+        ps = [(0, 0)] + [(200 * math.cos(math.radians(a)), 200 * math.sin(math.radians(a)))
+                         for a in np.linspace(a0, a1, 7)]
+        wedge = cq.Solid.extrudeLinear(cq.Face.makeFromWires(cq.Wire.makePolygon(
+            [V(u, ya, w) for u, w in ps], close=True)), V(0, L, 0))
+        out.append(ring.intersect(wedge))
+        tip = math.radians(a0 if a0 == mouth + h else a1)
+        out.append(cyl(t / 2, (r + t / 2) * math.cos(tip), (r + t / 2) * math.sin(tip)))
+    horns = out[0]
+    for o in out[1:]:
+        horns = horns.fuse(o)
+    horns = horns.rotate(V(0, 0, 0), V(0, 0, 1), -math.degrees(s.lean)).translate(s.at(0))
+    floor = cq.Solid.makeCylinder(r, (s.y0 - y_lo + 6) / math.cos(s.lean), s.at(y_lo - 3), s.dir())
+    floor = floor.intersect(box(-200, 200, y_lo, s.y0 + 0.3, -200, 200))   # into the bore: no coplanar faces
+    return horns.intersect(box(-200, 200, y_lo, y_hi, -200, 200)).fuse(floor)
+
+
 def resize_slots(tray):
     """Re-bore the four coin slots at SLOT_D, keeping their lean and the SLOT_KEEP edges.
     Held on two sides, a slot outgrows its old bore everywhere but in the corner between them,
@@ -501,6 +549,12 @@ def resize_slots(tray):
         check(bool(slot_faces(tray, new)),
               f"slot {i}: new bore Ø{d:.2f} at the old lean {math.degrees(new.lean):+.2f}°, "
               f"floor centre x {new.x0:+.2f} z {new.z0:+.2f} (was {old.x0:+.2f}, {old.z0:+.2f})")
+        # horns: wall carried on round the bore to SLOT_WRAP, either side of the mouth into the
+        # tray's cavity (which faces away from the kept x side), and the floor brought up to the
+        # slot floor across the whole bore (the cavity floor beside it is lower)
+        horns = slot_horns(new, 180.0 if keep[0] > 0 else 0.0, y0 - 3, y_rim)
+        tray = boolean("fuse", tray, horns, f"slot {i} horns + floor")
+        tray = boolean("cut", tray, new.solid(y1, chamfer=SLOT_CHAMFER, y_rim=y_rim), f"slot {i} re-bore")
         slots.append(new)
         olds.append(old)
     bb = tray.BoundingBox()
@@ -508,10 +562,18 @@ def resize_slots(tray):
           "slots: tray outline unchanged")
     ys = [y0 + 0.3, y0 + 1, 2.5, 5, 10, 15, 19, y_rim - SLOT_CHAMFER - 0.4]
     secs, secs0 = sections(tray, ys), sections(tray0, ys)
-    for i, (s, o) in enumerate(zip(slots, olds), 1):
+    for i, (s, o, d) in enumerate(zip(slots, olds, SLOT_D), 1):
         g, where = slot_wall(secs, s)
         check(g >= SLOT_MIN_WALL, f"slot {i}: thinnest wall {g:.2f} mm (min {SLOT_MIN_WALL}, "
                                   f"original slot {slot_wall(secs0, o)[0]:.2f}) at {where}")
+        wrap, wrap0 = slot_wrap(secs[:-1], s), slot_wrap(secs0[:-1], o)   # under the old rim round
+        mouth = d * math.sin(math.radians(180 - wrap / 2))
+        check(wrap >= SLOT_WRAP - 1, f"slot {i}: wall wraps {wrap:.0f}° of the bore (want {SLOT_WRAP:.0f}°, "
+              f"original slot {wrap0:.0f}°), mouth {mouth:.1f} mm across = {mouth / d:.2f} x Ø")
+        a = s.at(y0 - 0.5)   # the floor is solid across the bore, mouth side included
+        mc = -1 if SLOT_KEEP[i - 1][0] > 0 else 1
+        p = V(a.x + mc * (s.r - 0.5) / math.cos(s.lean), a.y, a.z)
+        check(tray.isInside(p), f"slot {i}: floor solid right to the mouth (at x {p.x:.1f})")
     return tray
 
 

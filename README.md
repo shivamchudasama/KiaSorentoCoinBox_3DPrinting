@@ -16,7 +16,7 @@ The lid opens to 96° in every variant.
 
 ## Coin slots
 
-The original tray's four coin slots are sized for US coins (Ø24.86 / 21.82 / 18.52 / 19.66 mm, left to right). Here they are re-bored for Indian coins at **Ø28 / 24.2 / 23 / 26 mm**, about 0.8 mm larger than the coins. Each slot keeps its original 8° lean. The two end slots stay against the end walls and grow toward the middle. The two middle slots keep the wall between them and grow apart. Every slot grows toward the front, and the rim gets a 0.8 mm chamfer. All walls stay at least 1.6 mm thick. To fit different coins, change `SLOT_D` in the script.
+The original tray's four coin slots are sized for US coins (Ø24.86 / 21.82 / 18.52 / 19.66 mm, left to right). Here they are re-bored for Indian coins at **Ø28 / 24.2 / 23 / 26 mm**, about 0.8 mm larger than the coins. Each slot keeps its original 8° lean. The two end slots stay against the end walls and grow toward the middle. The two middle slots keep the wall between them and grow apart. Every slot grows toward the front, and the rim gets a 0.8 mm chamfer. 2 mm horns with rounded tips carry each slot's wall round to 240°. That leaves an opening 0.85 × the slot diameter wide: wide enough for a finger, and at least 2 mm narrower than the smallest coin in that slot, so the coins can't slide out sideways. Each slot's floor is level all the way to the opening. All walls stay at least 1.6 mm thick. To change the sizes, edit `SLOT_D` (diameters) and `SLOT_WRAP` (wrap angle) in the script.
 
 ## Lid texture
 
