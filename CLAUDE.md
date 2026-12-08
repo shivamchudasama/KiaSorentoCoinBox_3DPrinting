@@ -21,7 +21,11 @@ All variants also get the lid's underside pocket (67 × 39 × 3.7 mm) filled in,
 
 The tray's four coin slots are straight bores, leaning 8° in X, with flat floors at Y 0 and the rim at Y 22.86. The originals were sized for US coins (Ø24.86 / 21.82 / 18.52 / 19.66 mm, −X to +X). `resize_slots` re-bores them for Indian coins at `SLOT_D` = 28 / 24.2 / 23 / 26 mm and keeps the lean. Each slot's edges on the `SLOT_KEEP` sides stay in place, and `SLOT_DZ` then shifts slot 2 by 0.8 mm toward the back. What's left of the old bore and its rim round is filled first, and the rim gets an even 0.8 mm chamfer. Each bore opens into the tray cavity, so `slot_horns` adds `SLOT_HORN_T` (2 mm) walls with rounded tips either side of the opening until the bore is walled round `SLOT_WRAP` (240°), leaving an opening of 0.85 × Ø. It also makes the slot floor level all the way to the opening. Any face of the added solid that is coplanar with the tray makes OCC drop the fuse silently, so the floor fill is raised 0.3 mm into the bore. The old slots are measured from horizontal CAD sections. Tessellation is useless for this: OCC meshes the B-spline slot walls with vertices only at their ends. The wall check casts rays from each slot axis and ignores the pointed tips where a slot opens into the tray cavity.
 
-The lid's flat top (plane at Y 29.85) gets a debossed leather texture in two styles: **grain** (Voronoi pebbles) and **stitched** (grain + a dashed stitch line 3 mm inside the edge). The texture is applied to the mesh only, so the STLs and GLBs carry it and the STEP stays smooth. It is cut in only, never raised, so hinge clearances are unaffected; a 2 mm border stays flat because the lid is only 1.07 mm thick at its front edge. The texture parameters are the `TEX_*` / `STITCH_*` constants.
+The lid's flat top (plane at Y 29.85, 163 × 42 mm) comes in three styles (`STYLES`):
+- **grain** (Voronoi pebbles) and **stitched** (grain + a dashed stitch line 3 mm inside the edge) are a leather texture. It is applied to the mesh only, so the STLs and GLBs carry it and the STEP stays smooth. A 2 mm border stays flat because the lid is only 1.07 mm thick at its front edge. Parameters: the `TEX_*` / `STITCH_*` constants.
+- **logo** is a plain top with `Original/KiaLogo.stl` engraved. That STL is a flat extrusion; its mid-height section is mirrored left-right (it reads backwards from its +Z, `LOGO_MIRROR`), scaled to `LOGO_W` (60 mm), and cut `LOGO_DEPTH` (0.6 mm) into the CAD lid. The cut lands where the lid is 6.9 mm solid. It is centred on the top and reads from the front with the hinge behind (logo +Y → lid −Z). The cut lid is meshed like any part; the assembly STEP still holds the smooth lid.
+
+All styles are cut in only, never raised, so hinge clearances are unaffected. The leather preview PNG draws the leather rows with +Z up, i.e. seen from below (mirrored); the logo row is drawn as read from above.
 
 Every geometric check the script makes prints PASS/FAIL. All fit dimensions are constants at the top of the script.
 
@@ -32,18 +36,19 @@ Every geometric check the script makes prints PASS/FAIL. All fit dimensions are 
 ## Layout
 
 - `Original/coin.STEP` — original model; never modified.
+- `Original/KiaLogo.stl` — Kia logo outline (20.1 × 5.0 × 0.6 mm extrusion) for the `logo` style.
 - `make_rodless_hinge.py` — generator + checks. `python make_rodless_hinge.py [keyed|snap|print_in_place|coupon ...]`; with no argument it builds the three variants but not `coupon`.
-- `CoinBox/<variant>/` — generated output (`<style>` is `grain` or `stitched`):
+- `CoinBox/<variant>/` — generated output (`<style>` is `grain`, `stitched` or `logo`):
   - `coin_<variant>.step` — both bodies, smooth.
   - STLs — keyed/snap: `coin_<variant>_tray.stl` + `coin_<variant>_lid_<style>.stl`; print_in_place: one assembled `coin_print_in_place_<style>.stl` (lid at 90°).
-  - `coin_<variant>_<style>.glb` — animated assembly with the textured lid.
-  - `coin_<variant>_hinge.png` (hinge close-up) and `coin_<variant>_leather.png` (texture relief) previews.
+  - `coin_<variant>_<style>.glb` — animated assembly with that style's lid.
+  - `coin_<variant>_hinge.png` (hinge close-up) and `coin_<variant>_leather.png` (relief of all three lid tops) previews.
 - `CoinBox/coupon/coin_slot_coupon.stl` — coin-fit test print. It's a level slice of the resized tray between `COUPON_Y` (Y −1.2 to 3.8, so 5 mm tall) with all four slots in place, rotated Z-up so it sits flat on the bed. Only the tray is involved; the lid and hinge are not built.
-- `README.md` — GitHub-facing description; embeds the `keyed` hinge and leather PNGs. Update it when variants, styles or output names change.
+- `README.md` — GitHub-facing description; embeds the `keyed` hinge PNG and the `snap` leather PNG. Update it when variants, styles or output names change.
 - `.codex/` — another tool's local config; git-ignored, not part of the model.
 
 ## Git
 
 Remote: `github.com/shivamchudasama/KiaSorentoCoinBox_3DPrinting`, branch `main`.
 
-All generated output in `CoinBox/` is committed, about 310 MB. The STL, STEP (`*.step` and `*.STEP`), GLB, 3MF and PDF files go to Git LFS through `.gitattributes`. PNGs are ordinary blobs. LFS free tier is 1 GB storage / 1 GB/month bandwidth, so every regeneration that changes the STLs/GLBs costs about 300 MB of storage. Regenerate and commit outputs deliberately, not on every tweak.
+All generated output in `CoinBox/` is committed, about 330 MB. The STL, STEP (`*.step` and `*.STEP`), GLB, 3MF and PDF files go to Git LFS through `.gitattributes`. PNGs are ordinary blobs. LFS free tier is 1 GB storage / 1 GB/month bandwidth, so every regeneration that changes the STLs/GLBs costs about 300 MB of storage. Regenerate and commit outputs deliberately, not on every tweak.
