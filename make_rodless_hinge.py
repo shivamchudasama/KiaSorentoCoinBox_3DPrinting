@@ -14,11 +14,12 @@ Run with the PowerShell `python` (needs cadquery, trimesh, matplotlib; do not us
     python make_rodless_hinge.py coupon          # coin-fit test slice of the tray only
 Writes CoinBox/<variant>/ (STEP of both bodies, STL per part, animated GLB of the assembly
 showing how it goes together and opens/closes, preview PNG).
-The lid's flat top gets a debossed leather grain in the meshes (STL and GLB; the STEP stays
-smooth), in two styles: `grain` and `stitched` (grain plus a stitch line around the panel).
+The lid's flat top comes in three styles: `grain` and `stitched` (grain plus a stitch line
+around the panel) are a debossed leather texture in the meshes only (STL and GLB; the STEP
+stays smooth); `logo` is a plain top with Original/KiaLogo.stl engraved, cut in the CAD lid.
 Keyed and snap write coin_<v>_tray.stl and coin_<v>_lid_<style>.stl, print_in_place writes
 coin_print_in_place_<style>.stl; each variant gets coin_<v>_<style>.glb, and
-coin_<v>_leather.png previews the texture.
+coin_<v>_leather.png previews all three tops.
 Original/coin.STEP is never modified. Every check prints PASS/FAIL; exit code 1 if any fail.
 """
 import math
@@ -83,8 +84,9 @@ STL_EDGE = 1.5          # target triangle edge on flat faces (OCC leaves them as
 STL_SAG = 0.01          # lid: curved faces get edges of sqrt(8 * STL_SAG * radius), at least STL_EDGE_MIN
 STL_EDGE_MIN = 0.2
 
-# leather texture on the lid top: debossed only, so the lid's outer envelope (and every hinge
-# clearance above) is unchanged
+# lid top styles, all cut in only, so the lid's outer envelope (and every hinge clearance above)
+# is unchanged: leather texture (mesh only) or a plain top with the Kia logo engraved
+STYLES = ("grain", "stitched", "logo")
 LEATHER = ("grain", "stitched")
 TEX_CELL = 1.5          # mean pebble size
 TEX_DEPTH = 0.35        # crease depth
@@ -98,6 +100,12 @@ STITCH_INSET = 3.0      # stitch line distance from the face edge
 STITCH_LEN, STITCH_GAP = 2.0, 1.2
 STITCH_W = 0.6
 STITCH_DEPTH = 0.45
+LOGO_STL = HERE / "Original" / "KiaLogo.stl"   # flat extrusion of the logo outline (20.1 x 5.0 x 0.6)
+LOGO_W = 60.0           # engraved logo width along X (lid top is 163 x 42)
+LOGO_DEPTH = 0.6
+LOGO_DZ = 0.0           # logo centre offset from the top face centre, towards the front (+Z)
+LOGO_MIRROR = True      # the STL reads mirrored seen from its +Z: flip it left-right
+LOGO_MIN_STROKE = 0.8   # two 0.4 mm extrusion lines
 
 # coin slots: four round bores in the tray, numbered -X to +X, each leaning ~8° in X (lean kept).
 # Original (measured perpendicular to the lean): Ø24.86 / 21.82 / 18.52 / 19.66 (US coins + 0.6).
@@ -1280,6 +1288,58 @@ def leather(m, shape, pose, stitched, label):
     return tex, removed, outline
 
 
+# ---- engraved logo (CAD) ----------------------------------------------------------
+def logo_outline(lid):
+    """The logo of LOGO_STL as a closed-lid (x, z) polygon, LOGO_W wide, centred on the lid's
+    flat top (plus LOGO_DZ) and reading from the front, with the hinge behind it: the STL's
+    +X runs along +X (-X with LOGO_MIRROR) and its +Y towards the hinge (-Z). Taken from a
+    section at mid-height."""
+    import numpy as np
+    import shapely
+    import trimesh
+    from shapely import affinity
+    m = trimesh.load(LOGO_STL)
+    zm = m.bounds[:, 2].mean()
+    to_2d = np.eye(4)
+    to_2d[2, 3] = -zm
+    p2, _ = m.section([0, 0, 1], [0, 0, zm]).to_2D(to_2D=to_2d)
+    logo = shapely.union_all(p2.polygons_full)
+    u0, v0, u1, v1 = logo.bounds
+    tb = lid.Faces()[top_faces(lid, 0)[0]].BoundingBox()
+    s = LOGO_W / (u1 - u0)
+    xc, zc = (tb.xmin + tb.xmax) / 2, (tb.zmin + tb.zmax) / 2 + LOGO_DZ
+    sx = -s if LOGO_MIRROR else s
+    logo = affinity.affine_transform(logo, [sx, 0, 0, -s, xc - sx * (u0 + u1) / 2, zc + s * (v0 + v1) / 2])
+    return logo.simplify(0.005), tb.ymax
+
+
+def engrave_logo(lid):
+    """The closed CAD lid with the logo cut LOGO_DEPTH into its flat top."""
+    import shapely
+    logo, y = logo_outline(lid)
+    print(f"engrave logo ({LOGO_W:.0f} mm wide, {LOGO_DEPTH} mm deep)")
+
+    def wire(ring):
+        return cq.Wire.makePolygon([V(x, y + 0.5, z) for x, z in ring.coords[:-1]], close=True)
+
+    tools = [cq.Solid.extrudeLinear(wire(p.exterior), [wire(r) for r in p.interiors], V(0, -0.5 - LOGO_DEPTH, 0))
+             for p in getattr(logo, "geoms", [logo])]
+    tool = tools[0] if len(tools) == 1 else cq.Compound.makeCompound(tools)
+    want = logo.area * LOGO_DEPTH
+    got = lid.intersect(tool).Volume()
+    check(abs(got - want) < 0.005 * want,
+          f"logo cut lies wholly in the flat top: {got:.1f} mm3 of material removed, "
+          f"outline area x depth = {want:.1f} mm3")
+    r = LOGO_MIN_STROKE / 2
+    kept = logo.buffer(-r).buffer(r).area / logo.area
+    b = logo.bounds
+    check(kept > 0.97,
+          f"logo strokes >= {LOGO_MIN_STROKE} mm: {kept:.1%} of the logo area survives an opening by "
+          f"{LOGO_MIN_STROKE} mm (the rest is the pointed stroke ends); logo {b[2] - b[0]:.1f} x {b[3] - b[1]:.1f} mm "
+          f"at x {b[0]:.1f}..{b[2]:.1f}, z {b[1]:.1f}..{b[3]:.1f}")
+    return boolean("cut", lid, tool, "lid - logo")
+
+
 def write_stl(path, parts):
     """One STL from [(mesh, expected volume)], one closed shell per part."""
     import trimesh
@@ -1480,9 +1540,15 @@ def export(name, tray, lid, pose):
     if not pip:
         write_stl(d / f"coin_{name}_tray.stl", [(tray_m, tray.Volume())])
     lid_m = mesh_part(lid_pose, "lid")
-    for style in LEATHER:
-        tex, removed, outline = leather(lid_m, lid_pose, pose if pip else 0, style == "stitched", f"lid {style}")
-        lid_part = [(tex, lid_pose.Volume() - removed)]
+    for style in STYLES:
+        if style == "logo":
+            eng = engrave_logo(lid)
+            eng = rot(eng, pose) if pip else eng
+            tex = mesh_part(eng, "lid logo")
+            lid_part = [(tex, eng.Volume())]
+        else:
+            tex, removed, outline = leather(lid_m, lid_pose, pose if pip else 0, style == "stitched", f"lid {style}")
+            lid_part = [(tex, lid_pose.Volume() - removed)]
         if pip:
             write_stl(d / f"coin_{name}_{style}.stl", [(tray_m, tray.Volume())] + lid_part)
             # the GLB animates the lid from closed: turn the print-pose mesh back
@@ -1492,49 +1558,65 @@ def export(name, tray, lid, pose):
             write_stl(d / f"coin_{name}_lid_{style}.stl", lid_part)
         write_glb(d / f"coin_{name}_{style}.glb", tray_m, lid, TIMELINES[name], tex)
     render(d / f"coin_{name}_hinge.png", tray, lid, name, pose)
-    render_leather(d / f"coin_{name}_leather.png", outline, name)
+    render_leather(d / f"coin_{name}_leather.png", outline, logo_outline(lid)[0], name)
 
 
-def render_leather(path, outline, name):
-    """Shaded relief of the leather depth map on the lid top: whole face and a close-up of the
-    front corner, grain and stitched."""
+def render_leather(path, outline, logo, name):
+    """Shaded relief of each top style's depth map on the lid top: whole face and a close-up
+    (front corner for the leather, the logo for the engraving)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
     import shapely
 
-    def relief(x0, x1, z0, z1, res, stitched):
+    def relief(x0, x1, z0, z1, res, style):
         xs, zs = np.arange(x0, x1, res), np.arange(z0, z1, res)
         X, Z = np.meshgrid(xs, zs)
         inside = shapely.contains_xy(outline, X, Z)
         h = np.zeros(X.shape)
-        h[inside] = -leather_depth(np.c_[X[inside], Z[inside]], outline, stitched)
+        if style == "logo":
+            h[shapely.contains_xy(logo, X, Z)] = -LOGO_DEPTH
+        else:
+            h[inside] = -leather_depth(np.c_[X[inside], Z[inside]], outline, style == "stitched")
         gz, gx = np.gradient(h, res)
         n = np.dstack([-gx, -gz, np.ones_like(h)])
         n /= np.linalg.norm(n, axis=2, keepdims=True)
         shade = 0.25 + 0.75 * np.clip(n @ (np.array([-0.5, 0.6, 0.62]) / np.linalg.norm([-0.5, 0.6, 0.62])), 0, 1)
         rgb = np.outer(shade, LEATHER_RGB).reshape(*h.shape, 3).clip(0, 1)
+        if style == "logo":
+            rgb[h < 0] *= 0.6   # the engraving's floor is flat: shade it, or it reads as the top
         rgb[~inside] = 1
         return rgb, (x0, x1, z0, z1)
 
     b = outline.bounds
-    fig = plt.figure(figsize=(16, 9))
-    for row, stitched in enumerate((False, True)):
-        style = LEATHER[row]
-        ax = fig.add_subplot(2, 3, (3 * row + 1, 3 * row + 2))
-        img, ext = relief(b[0], b[2], b[1], b[3], 0.08, stitched)
-        ax.imshow(img, origin="lower", extent=ext)
-        ax.set_title(f"{style}: whole top face ({b[2] - b[0]:.0f} x {b[3] - b[1]:.0f} mm, front edge at top)")
+    rows = len(STYLES)
+    fig = plt.figure(figsize=(16, 4.5 * rows))
+    for row, style in enumerate(STYLES):
+        ax = fig.add_subplot(rows, 3, (3 * row + 1, 3 * row + 2))
+        # leather: +Z up, i.e. seen from below; the logo is drawn as read from above, from the front
+        # (+X right, -Z up), or it would show mirrored
+        org, where = ("upper", "seen from above, front edge at bottom") if style == "logo" else ("lower", "front edge at top")
+        img, ext = relief(b[0], b[2], b[1], b[3], 0.08, style)
+        ax.imshow(img, origin=org, extent=ext)
+        ax.set_title(f"{style}: whole top face ({b[2] - b[0]:.0f} x {b[3] - b[1]:.0f} mm, {where})")
         ax.set_axis_off()
-        ax = fig.add_subplot(2, 3, 3 * row + 3)
-        z1 = outline.intersection(shapely.box(b[2] - 20, b[1], b[2], b[3])).bounds[3]
-        img, ext = relief(b[2] - 20, b[2] + 0.5, z1 - 14, z1 + 0.5, 0.03, stitched)
-        ax.imshow(img, origin="lower", extent=ext)
-        ax.set_title(f"{style}: front +X corner, 20 x 14 mm")
+        ax = fig.add_subplot(rows, 3, 3 * row + 3)
+        if style == "logo":
+            lb = logo.bounds
+            img, ext = relief(lb[0] - 2, lb[2] + 2, lb[1] - 2, lb[3] + 2, 0.03, style)
+            ax.imshow(img, origin=org, extent=ext)
+            ax.set_title(f"logo, read from the front: {lb[2] - lb[0]:.0f} x {lb[3] - lb[1]:.0f} mm, "
+                         f"{LOGO_DEPTH} mm deep")
+        else:
+            z1 = outline.intersection(shapely.box(b[2] - 20, b[1], b[2], b[3])).bounds[3]
+            img, ext = relief(b[2] - 20, b[2] + 0.5, z1 - 14, z1 + 0.5, 0.03, style)
+            ax.imshow(img, origin="lower", extent=ext)
+            ax.set_title(f"{style}: front +X corner, 20 x 14 mm")
         ax.set_axis_off()
-    fig.suptitle(f"{name}: lid leather texture - pebble {TEX_CELL} mm, crease {TEX_DEPTH} mm deep, "
-                 f"{TEX_MARGIN:.0f} mm smooth border, stitches {STITCH_LEN}/{STITCH_GAP} mm")
+    fig.suptitle(f"{name}: lid top - leather pebble {TEX_CELL} mm, crease {TEX_DEPTH} mm deep, "
+                 f"{TEX_MARGIN:.0f} mm smooth border, stitches {STITCH_LEN}/{STITCH_GAP} mm; "
+                 f"logo engraved {LOGO_DEPTH} mm")
     fig.tight_layout()
     fig.savefig(path, dpi=110)
     plt.close(fig)

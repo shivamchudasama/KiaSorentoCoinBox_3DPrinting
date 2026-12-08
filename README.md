@@ -1,6 +1,6 @@
 # Kia Sorento Coin Box — rod-free hinge
 
-A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray with a hinged lid, about 175 × 48 mm. The original model needs two Ø2.41 mm metal rods for its hinge. This repo replaces them with printed hinges, offered in three variants, and adds an optional leather texture to the lid.
+A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray with a hinged lid, about 175 × 48 mm. The original model needs two Ø2.41 mm metal rods for its hinge. This repo replaces them with printed hinges, offered in three variants, and adds an optional leather texture or engraved Kia logo to the lid.
 
 ![Keyed hinge close-up](CoinBox/keyed/coin_keyed_hinge.png)
 
@@ -20,16 +20,17 @@ The original tray's four coin slots are sized for US coins (Ø24.86 / 21.82 / 18
 
 To check the fit with your own coins before printing the whole tray, print `CoinBox/coupon/coin_slot_coupon.stl`. It's a 5 mm slice of the tray's base (about 15 g of PLA) with all four slots in place, laid flat and ready to print. `COUPON_Y` sets how much of the tray's height the slice takes.
 
-## Lid texture
+## Lid top
 
-The lid's flat top is debossed with a leather texture in one of two styles:
+The lid's flat top comes in three styles:
 
-- **grain** — Voronoi pebbles, about 1.5 mm across and 0.35 mm deep.
+- **grain** — a leather texture of Voronoi pebbles, about 1.5 mm across and 0.35 mm deep.
 - **stitched** — the same grain plus a dashed stitch line 3 mm inside the edge.
+- **logo** — a plain top with the Kia logo (`Original/KiaLogo.stl`) engraved 0.6 mm deep, 60 × 15 mm, centred and reading from the front. `LOGO_W`, `LOGO_DEPTH` and `LOGO_DZ` set its size, depth and position.
 
-![Leather texture](CoinBox/keyed/coin_keyed_leather.png)
+![Lid top styles](CoinBox/snap/coin_snap_leather.png)
 
-The texture is cut into the surface and never raised, so it doesn't affect hinge clearances. A 2 mm border is left smooth. To get crisp grain, print the lid with fine layers, around 0.12 mm.
+Every style is cut into the surface and never raised, so none affects hinge clearances. The leather leaves a 2 mm border smooth; to get crisp grain, print the lid with fine layers, around 0.12 mm.
 
 ## Files
 
@@ -39,11 +40,11 @@ make_rodless_hinge.py        generator + geometric checks (CadQuery)
 CoinBox/<variant>/
   coin_<variant>.step                 both bodies, smooth (no texture)
   coin_<variant>_tray.stl             keyed / snap
-  coin_<variant>_lid_<style>.stl      keyed / snap — style = grain | stitched
+  coin_<variant>_lid_<style>.stl      keyed / snap — style = grain | stitched | logo
   coin_print_in_place_<style>.stl     print_in_place, assembled
   coin_<variant>_<style>.glb          animated assembly (opens / closes)
   coin_<variant>_hinge.png            hinge close-up
-  coin_<variant>_leather.png          texture relief preview
+  coin_<variant>_leather.png          lid top preview, all three styles
 CoinBox/coupon/
   coin_slot_coupon.stl                coin-fit test: 5 mm slice of the tray, all four slots
 ```
