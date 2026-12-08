@@ -32,12 +32,13 @@ Every geometric check the script makes prints PASS/FAIL. All fit dimensions are 
 ## Layout
 
 - `Original/coin.STEP` — original model; never modified.
-- `make_rodless_hinge.py` — generator + checks. `python make_rodless_hinge.py [keyed|snap|print_in_place ...]`.
+- `make_rodless_hinge.py` — generator + checks. `python make_rodless_hinge.py [keyed|snap|print_in_place|coupon ...]`; with no argument it builds the three variants but not `coupon`.
 - `CoinBox/<variant>/` — generated output (`<style>` is `grain` or `stitched`):
   - `coin_<variant>.step` — both bodies, smooth.
   - STLs — keyed/snap: `coin_<variant>_tray.stl` + `coin_<variant>_lid_<style>.stl`; print_in_place: one assembled `coin_print_in_place_<style>.stl` (lid at 90°).
   - `coin_<variant>_<style>.glb` — animated assembly with the textured lid.
   - `coin_<variant>_hinge.png` (hinge close-up) and `coin_<variant>_leather.png` (texture relief) previews.
+- `CoinBox/coupon/coin_slot_coupon.stl` — coin-fit test print. It's a level slice of the resized tray between `COUPON_Y` (Y −1.2 to 3.8, so 5 mm tall) with all four slots in place, rotated Z-up so it sits flat on the bed. Only the tray is involved; the lid and hinge are not built.
 - `README.md` — GitHub-facing description; embeds the `keyed` hinge and leather PNGs. Update it when variants, styles or output names change.
 - `.codex/` — another tool's local config; git-ignored, not part of the model.
 

@@ -11,6 +11,7 @@ into the lid barrel. This script fills those bores and builds three rod-free joi
 Run with the PowerShell `python` (needs cadquery, trimesh, matplotlib; do not use -I):
     python make_rodless_hinge.py                 # all variants
     python make_rodless_hinge.py keyed snap      # selected variants
+    python make_rodless_hinge.py coupon          # coin-fit test slice of the tray only
 Writes CoinBox/<variant>/ (STEP of both bodies, STL per part, animated GLB of the assembly
 showing how it goes together and opens/closes, preview PNG).
 The lid's flat top gets a debossed leather grain in the meshes (STL and GLB; the STEP stays
@@ -112,6 +113,8 @@ SLOT_RIM_H, SLOT_RIM_W = 3.0, 2.8   # extent (height, width) of the original slo
 SLOT_WRAP = 240.0       # degrees of each bore walled round; the rest is the mouth into the cavity
 SLOT_HORN_T = 2.0       # thickness of the wall added either side of the mouth to get there
 SLOT_MIN_WALL = 1.5
+COUPON_Y = (-1.2, 3.8)  # fit-test coupon (5 mm tall): level slice of the resized tray, from under the slot
+                        # floors (Y 0) to part-way up the walls (rim at Y 22.86), all four slots
 
 FAILS = []
 
@@ -575,6 +578,27 @@ def resize_slots(tray):
         p = V(a.x + mc * (s.r - 0.5) / math.cos(s.lean), a.y, a.z)
         check(tray.isInside(p), f"slot {i}: floor solid right to the mouth (at x {p.x:.1f})")
     return tray
+
+
+def coupon(tray):
+    """Coin-fit test print: the resized tray sliced level between COUPON_Y, all four slots in
+    place, laid Z-up on its flat underside (CAD Y -> Z). Writes CoinBox/coupon/."""
+    print("\n=== coupon ===")
+    y0, y1 = COUPON_Y
+    bb = tray.BoundingBox()
+    c = tray.intersect(box(bb.xmin - 1, bb.xmax + 1, y0, y1, bb.zmin - 1, bb.zmax + 1))
+    sols = c.Solids()
+    check(len(sols) == 1 and sols[0].isValid(), f"coupon: Y {y0}..{y1} slice -> {len(sols)} solid, "
+                                               f"valid={sols[0].isValid() if sols else False}")
+    c = sols[0].rotate(V(0, 0, 0), V(1, 0, 0), 90).translate(V(0, 0, -y0))
+    cb = c.BoundingBox()
+    check(abs(cb.zmin) < 1e-6 and abs(cb.zlen - (y1 - y0)) < 1e-6,
+          f"coupon: {cb.xlen:.1f} x {cb.ylen:.1f} x {cb.zlen:.1f} mm, flat on Z 0, "
+          f"{-y0:.1f} mm floor under the slots")
+    d = OUT / "coupon"
+    d.mkdir(parents=True, exist_ok=True)
+    write_stl(d / "coin_slot_coupon.stl", [(mesh_part(c, "coupon"), c.Volume())])
+    print(f"  coupon volume {c.Volume() / 1000:.1f} cm³ (~{c.Volume() / 1000 * 1.24:.0f} g PLA solid)")
 
 
 # ---- pins and sockets (built for +X, mirrored) --------------------------------------
@@ -1575,16 +1599,20 @@ BUILDERS = {"keyed": build_keyed, "snap": build_snap, "print_in_place": build_pi
 def main(argv):
     global H
     names = argv or list(BUILDERS)
-    bad = [n for n in names if n not in BUILDERS]
+    bad = [n for n in names if n not in BUILDERS and n != "coupon"]
     if bad:
-        sys.exit(f"unknown variant(s) {bad}; choose from {list(BUILDERS)}")
+        sys.exit(f"unknown variant(s) {bad}; choose from {list(BUILDERS) + ['coupon']}")
     solids = sorted(cq.importers.importStep(str(SRC)).solids().vals(), key=lambda s: -s.Volume())
     tray, lid = solids
     H = Hinge(tray, lid)
     print(H)
     tray, lid = fill_old_bores(tray, lid)
     tray = resize_slots(tray)
-    lid = shrink_pocket(tray, lid)
+    if "coupon" in names:
+        coupon(tray)
+        names = [n for n in names if n != "coupon"]
+    if names:
+        lid = shrink_pocket(tray, lid)
     for n in names:
         t, l, pose = BUILDERS[n](tray, lid)
         export(n, t, l, pose)
