@@ -18,6 +18,8 @@ The lid's flat top has Original/KiaLogo.stl engraved, cut in the CAD lid (the as
 keeps the plain lid). Keyed and snap write coin_<v>_tray.stl and coin_<v>_lid_logo.stl,
 print_in_place writes coin_print_in_place_logo.stl; each variant gets coin_<v>_logo.glb, and
 coin_<v>_lid_top.png previews the engraved top.
+In TRAY_LOGO_VARIANTS (snap) the tray's flat base has Original/B3D_Labs.svg engraved too, still
+written as coin_<v>_tray.stl (the STEP keeps the plain tray); coin_<v>_tray_bottom.png previews it.
 Original/coin.STEP is never modified. Every check prints PASS/FAIL; exit code 1 if any fail.
 """
 import math
@@ -90,6 +92,14 @@ LOGO_DEPTH = 0.6
 LOGO_DZ = 0.0           # logo centre offset from the top face centre, towards the front (+Z)
 LOGO_MIRROR = True      # the STL reads mirrored seen from its +Z: flip it left-right
 LOGO_MIN_STROKE = 0.8   # two 0.4 mm extrusion lines
+
+# tray base: the B3D Labs mark engraved, cut in only. The base is the tray's print face, so the
+# engraving is open to the bed
+TRAY_LOGO_SVG = HERE / "Original" / "B3D_Labs.svg"   # one path of straight lines, even-odd fill
+TRAY_LOGO_H = 19.0      # logo height along Z (base is 21.7 deep at X 0); strokes are 4.3% of it
+TRAY_LOGO_DEPTH = 0.6
+TRAY_LOGO_X = 0.0       # logo centre along X: between the middle slots, ~6 mm of floor above
+TRAY_LOGO_VARIANTS = ("snap",)
 
 # coin slots: four round bores in the tray, numbered -X to +X, each leaning ~8° in X (lean kept).
 # Original (measured perpendicular to the lean): Ø24.86 / 21.82 / 18.52 / 19.66 (US coins + 0.6).
@@ -1093,31 +1103,104 @@ def logo_outline(lid):
     return logo.simplify(0.005), tb.ymax
 
 
-def engrave_logo(lid):
-    """The closed CAD lid with the logo cut LOGO_DEPTH into its flat top."""
-    import shapely
-    logo, y = logo_outline(lid)
-    print(f"engrave logo ({LOGO_W:.0f} mm wide, {LOGO_DEPTH} mm deep)")
-
+def logo_prism(logo, y, dy):
+    """The (x, z) polygon(s) `logo` extruded along Y from `y` by `dy`."""
     def wire(ring):
-        return cq.Wire.makePolygon([V(x, y + 0.5, z) for x, z in ring.coords[:-1]], close=True)
+        return cq.Wire.makePolygon([V(x, y, z) for x, z in ring.coords[:-1]], close=True)
 
-    tools = [cq.Solid.extrudeLinear(wire(p.exterior), [wire(r) for r in p.interiors], V(0, -0.5 - LOGO_DEPTH, 0))
+    tools = [cq.Solid.extrudeLinear(wire(p.exterior), [wire(r) for r in p.interiors], V(0, dy, 0))
              for p in getattr(logo, "geoms", [logo])]
-    tool = tools[0] if len(tools) == 1 else cq.Compound.makeCompound(tools)
-    want = logo.area * LOGO_DEPTH
-    got = lid.intersect(tool).Volume()
+    return tools[0] if len(tools) == 1 else cq.Compound.makeCompound(tools)
+
+
+def check_cut(solid, logo, tool, depth, where):
+    """The logo prism `tool` removes exactly outline area x depth from `solid`."""
+    want = logo.area * depth
+    got = solid.intersect(tool).Volume()
     check(abs(got - want) < 0.005 * want,
-          f"logo cut lies wholly in the flat top: {got:.1f} mm3 of material removed, "
+          f"logo cut lies wholly in the {where}: {got:.1f} mm3 of material removed, "
           f"outline area x depth = {want:.1f} mm3")
+
+
+def check_strokes(logo, label):
     r = LOGO_MIN_STROKE / 2
     kept = logo.buffer(-r).buffer(r).area / logo.area
     b = logo.bounds
     check(kept > 0.97,
-          f"logo strokes >= {LOGO_MIN_STROKE} mm: {kept:.1%} of the logo area survives an opening by "
+          f"{label} strokes >= {LOGO_MIN_STROKE} mm: {kept:.1%} of the logo area survives an opening by "
           f"{LOGO_MIN_STROKE} mm (the rest is the pointed stroke ends); logo {b[2] - b[0]:.1f} x {b[3] - b[1]:.1f} mm "
           f"at x {b[0]:.1f}..{b[2]:.1f}, z {b[1]:.1f}..{b[3]:.1f}")
+
+
+def engrave_logo(lid):
+    """The closed CAD lid with the logo cut LOGO_DEPTH into its flat top."""
+    logo, y = logo_outline(lid)
+    print(f"engrave logo ({LOGO_W:.0f} mm wide, {LOGO_DEPTH} mm deep)")
+    tool = logo_prism(logo, y + 0.5, -0.5 - LOGO_DEPTH)
+    check_cut(lid, logo, tool, LOGO_DEPTH, "flat top")
+    check_strokes(logo, "logo")
     return boolean("cut", lid, tool, "lid - logo")
+
+
+def svg_outline(path):
+    """Filled area of an SVG drawn only with absolute straight-line paths (M/L/Z, even-odd fill),
+    in SVG units (y down)."""
+    import re
+    import shapely
+    paths = re.findall(r'\sd="([^"]*)"', path.read_text())
+    if not paths or any(re.search(r"[^MLZ0-9\s,.eE+-]", d) for d in paths):
+        sys.exit(f"{path.name}: expected <path d=...> drawn only with M, L and Z")
+    shapes = []
+    for d in paths:
+        geom = shapely.Polygon()
+        for sub in re.findall(r"M([^MZ]*)Z", d):
+            pts = [tuple(map(float, q.replace(",", " ").split())) for q in sub.split("L")]
+            geom = geom.symmetric_difference(shapely.Polygon(pts))
+        shapes.append(geom)
+    return shapely.union_all(shapes)
+
+
+def bottom_face(tray):
+    """The tray's flat base: the planar face facing -Y, lowest."""
+    cand = [f for f in tray.Faces() if f.geomType() == "PLANE" and f.normalAt(f.Center()).y < -1 + 1e-6]
+    return min(cand, key=lambda f: f.Center().y)
+
+
+def tray_logo_outline(tray):
+    """The B3D mark of TRAY_LOGO_SVG as a tray (x, z) polygon, TRAY_LOGO_H tall, centred at
+    TRAY_LOGO_X on the flat base. It reads seen from below, the tray rolled over about its long
+    (X) axis: SVG right -> +X, SVG up -> +Z (the front). Also returns the base outline and Y."""
+    import numpy as np
+    import shapely
+    from shapely import affinity
+    f = bottom_face(tray)
+    base = shapely.Polygon([(p.x, p.z) for p in f.outerWire().positions(np.linspace(0, 1, 4000))])
+    logo = svg_outline(TRAY_LOGO_SVG)
+    u0, v0, u1, v1 = logo.bounds
+    s = TRAY_LOGO_H / (v1 - v0)
+    _, z0, _, z1 = base.intersection(shapely.LineString([(TRAY_LOGO_X, -1e3), (TRAY_LOGO_X, 1e3)])).bounds
+    xc, zc = TRAY_LOGO_X, (z0 + z1) / 2
+    logo = affinity.affine_transform(logo, [s, 0, 0, -s, xc - s * (u0 + u1) / 2, zc + s * (v0 + v1) / 2])
+    return logo.simplify(0.005), base, f.Center().y
+
+
+def engrave_tray_logo(tray):
+    """The CAD tray with the B3D mark cut TRAY_LOGO_DEPTH into its flat base."""
+    logo, base, y = tray_logo_outline(tray)
+    print(f"engrave B3D logo on the tray base ({TRAY_LOGO_H:.0f} mm tall, {TRAY_LOGO_DEPTH} mm deep)")
+    tool = logo_prism(logo, y - 0.5, 0.5 + TRAY_LOGO_DEPTH)
+    check_cut(tray, logo, tool, TRAY_LOGO_DEPTH, "flat base")
+    margin = base.exterior.distance(logo)
+    check(base.contains(logo) and margin >= 1.0,
+          f"B3D logo on the flat base, {margin:.2f} mm from its edge (>= 1.0)")
+    t = TRAY_LOGO_DEPTH + SLOT_MIN_WALL
+    want = logo.area * t
+    got = tray.intersect(logo_prism(logo, y, t)).Volume()
+    check(abs(got - want) < 0.005 * want,
+          f"tray: >= {SLOT_MIN_WALL} mm of floor left over the B3D logo (logo footprint solid "
+          f"{t:.1f} mm up from the base: {got:.1f} of {want:.1f} mm3)")
+    check_strokes(logo, "B3D logo")
+    return boolean("cut", tray, tool, "tray - B3D logo")
 
 
 def write_stl(path, parts):
@@ -1315,15 +1398,18 @@ def export(name, tray, lid, pose):
     asm.add(lid_pose, name="lid", color=cq.Color(0.85, 0.55, 0.25))
     asm.export(str(d / f"coin_{name}.step"))
     pip = name == "print_in_place"
-    tray_m = mesh_part(tray, "tray")
+    tray_logo = name in TRAY_LOGO_VARIANTS
+    tray_cut = engrave_tray_logo(tray) if tray_logo else tray
+    tray_m = mesh_part(tray_cut, "tray B3D logo" if tray_logo else "tray")
+    tray_part = [(tray_m, tray_cut.Volume())]
     if not pip:
-        write_stl(d / f"coin_{name}_tray.stl", [(tray_m, tray.Volume())])
+        write_stl(d / f"coin_{name}_tray.stl", tray_part)
     eng = engrave_logo(lid)
     eng = rot(eng, pose) if pip else eng
     lid_m = mesh_part(eng, "lid logo")
     lid_part = [(lid_m, eng.Volume())]
     if pip:
-        write_stl(d / f"coin_{name}_logo.stl", [(tray_m, tray.Volume())] + lid_part)
+        write_stl(d / f"coin_{name}_logo.stl", tray_part + lid_part)
         # the GLB animates the lid from closed: turn the print-pose mesh back
         A = np.array([0, H.ay, H.az])
         lid_m = trimesh.Trimesh((lid_m.vertices - A) @ lid_frame(pose) + A, lid_m.faces, process=False)
@@ -1332,49 +1418,73 @@ def export(name, tray, lid, pose):
     write_glb(d / f"coin_{name}_logo.glb", tray_m, lid, TIMELINES[name], lid_m)
     render(d / f"coin_{name}_hinge.png", tray, lid, name, pose)
     render_top(d / f"coin_{name}_lid_top.png", lid, name)
+    if tray_logo:
+        render_bottom(d / f"coin_{name}_tray_bottom.png", tray, name)
 
 
 def render_top(path, lid, name):
     """Shaded relief of the engraved logo on the lid top, as read from above with the front
     edge at the bottom: the whole top face and a close-up of the logo."""
+    import numpy as np
+    import shapely
+    faces = [lid.Faces()[i] for i in top_faces(lid, 0)]
+    outline = shapely.union_all([shapely.Polygon([(p.x, p.z) for p in f.outerWire().positions(np.linspace(0, 1, 2000))])
+                                 for f in faces])
+    # +X right, -Z up: read from above, from the front, or it would show mirrored
+    render_relief(path, outline, logo_outline(lid)[0], LOGO_DEPTH, "upper", TOP_RGB,
+                  "whole top face ({} x {} mm, seen from above, front edge at bottom)",
+                  "logo, read from the front: {} x {} mm, {} mm deep",
+                  f"{name}: lid top - Kia logo engraved {LOGO_DEPTH} mm")
+
+
+def render_bottom(path, tray, name):
+    """Shaded relief of the B3D mark on the tray base, seen from below with the tray rolled
+    over about its long axis (front edge at the top)."""
+    logo, base, _ = tray_logo_outline(tray)
+    # +X right, +Z up: seen from below
+    render_relief(path, base, logo, TRAY_LOGO_DEPTH, "lower", TRAY_RGB,
+                  "whole flat base ({} x {} mm, seen from below, front edge at top)",
+                  "B3D logo: {} x {} mm, {} mm deep",
+                  f"{name}: tray base - B3D logo engraved {TRAY_LOGO_DEPTH} mm")
+
+
+def render_relief(path, outline, logo, depth, origin, rgb0, face_title, logo_title, suptitle):
+    """Shaded relief of `logo` cut `depth` into the flat face `outline` ((x, z) polygons):
+    the whole face and a close-up of the logo. origin "upper" draws -Z up, "lower" +Z up."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
     import shapely
-
-    logo = logo_outline(lid)[0]
-    faces = [lid.Faces()[i] for i in top_faces(lid, 0)]
-    outline = shapely.union_all([shapely.Polygon([(p.x, p.z) for p in f.outerWire().positions(np.linspace(0, 1, 2000))])
-                                 for f in faces])
+    up = 1 if origin == "upper" else -1   # keep the light coming from the upper left on screen
+    light = np.array([-0.5, 0.6 * up, 0.62]) / np.linalg.norm([-0.5, 0.6, 0.62])
 
     def relief(x0, x1, z0, z1, res):
         X, Z = np.meshgrid(np.arange(x0, x1, res), np.arange(z0, z1, res))
         h = np.zeros(X.shape)
-        h[shapely.contains_xy(logo, X, Z)] = -LOGO_DEPTH
+        h[shapely.contains_xy(logo, X, Z)] = -depth
         gz, gx = np.gradient(h, res)
         n = np.dstack([-gx, -gz, np.ones_like(h)])
         n /= np.linalg.norm(n, axis=2, keepdims=True)
-        shade = 0.25 + 0.75 * np.clip(n @ (np.array([-0.5, 0.6, 0.62]) / np.linalg.norm([-0.5, 0.6, 0.62])), 0, 1)
-        rgb = np.outer(shade, TOP_RGB).reshape(*h.shape, 3).clip(0, 1)
-        rgb[h < 0] *= 0.6   # the engraving's floor is flat: shade it, or it reads as the top
+        shade = 0.25 + 0.75 * np.clip(n @ light, 0, 1)
+        rgb = np.outer(shade, rgb0).reshape(*h.shape, 3).clip(0, 1)
+        rgb[h < 0] *= 0.6   # the engraving's floor is flat: shade it, or it reads as the face
         rgb[~shapely.contains_xy(outline, X, Z)] = 1
         return rgb, (x0, x1, z0, z1)
 
-    # +X right, -Z up (origin "upper"): read from above, from the front, or it would show mirrored
     b, lb = outline.bounds, logo.bounds
     fig = plt.figure(figsize=(16, 4.5))
     ax = fig.add_subplot(1, 3, (1, 2))
     img, ext = relief(b[0], b[2], b[1], b[3], 0.08)
-    ax.imshow(img, origin="upper", extent=ext)
-    ax.set_title(f"whole top face ({b[2] - b[0]:.0f} x {b[3] - b[1]:.0f} mm, seen from above, front edge at bottom)")
+    ax.imshow(img, origin=origin, extent=ext)
+    ax.set_title(face_title.format(f"{b[2] - b[0]:.0f}", f"{b[3] - b[1]:.0f}"))
     ax.set_axis_off()
     ax = fig.add_subplot(1, 3, 3)
     img, ext = relief(lb[0] - 2, lb[2] + 2, lb[1] - 2, lb[3] + 2, 0.03)
-    ax.imshow(img, origin="upper", extent=ext)
-    ax.set_title(f"logo, read from the front: {lb[2] - lb[0]:.0f} x {lb[3] - lb[1]:.0f} mm, {LOGO_DEPTH} mm deep")
+    ax.imshow(img, origin=origin, extent=ext)
+    ax.set_title(logo_title.format(f"{lb[2] - lb[0]:.0f}", f"{lb[3] - lb[1]:.0f}", depth))
     ax.set_axis_off()
-    fig.suptitle(f"{name}: lid top - Kia logo engraved {LOGO_DEPTH} mm")
+    fig.suptitle(suptitle)
     fig.tight_layout()
     fig.savefig(path, dpi=110)
     plt.close(fig)

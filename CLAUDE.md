@@ -23,6 +23,8 @@ The tray's four coin slots are straight bores, leaning 8° in X, with flat floor
 
 The lid's flat top (plane at Y 29.85, 163 × 42 mm) is plain with `Original/KiaLogo.stl` engraved. That STL is a flat extrusion; its mid-height section is mirrored left-right (it reads backwards from its +Z, `LOGO_MIRROR`), scaled to `LOGO_W` (60 mm), and cut `LOGO_DEPTH` (0.6 mm) into the CAD lid. The cut lands where the lid is 6.9 mm solid. It is centred on the top and reads from the front with the hinge behind (logo +Y → lid −Z). The cut lid is meshed like any part; the assembly STEP still holds the plain lid. The cut is in only, never raised, so hinge clearances are unaffected. The lid-top preview PNG is drawn as read from above.
 
+In `TRAY_LOGO_VARIANTS` (only `snap`) the tray's flat base (plane at Y −6.35, 160 × 24 mm, 21.7 mm deep at X 0) gets `Original/B3D_Labs.svg` engraved too. The SVG is parsed directly; it has only M/L/Z commands and an even-odd fill. The logo is scaled to `TRAY_LOGO_H` (19 mm tall, which gives 0.83 mm strokes) and cut `TRAY_LOGO_DEPTH` (0.6 mm) at `TRAY_LOGO_X` (0), between the middle slots, where the floor is about 6 mm thick. It reads seen from below, with the tray rolled over about X: SVG right → +X, SVG up → +Z, the front. The output keeps the name `coin_snap_tray.stl`, and the STEP keeps the plain tray. The base is the tray's print face, so the engraving is open to the bed.
+
 Every geometric check the script makes prints PASS/FAIL. All fit dimensions are constants at the top of the script.
 
 - The STEP is in **inches**; CadQuery imports it in mm.
@@ -33,14 +35,15 @@ Every geometric check the script makes prints PASS/FAIL. All fit dimensions are 
 
 - `Original/coin.STEP` — original model; never modified.
 - `Original/KiaLogo.stl` — Kia logo outline (20.1 × 5.0 × 0.6 mm extrusion), engraved on the lid top.
+- `Original/B3D_Labs.svg` — B3D Labs mark (one path, straight lines), engraved on the snap tray's base.
 - `make_rodless_hinge.py` — generator + checks. `python make_rodless_hinge.py [keyed|snap|print_in_place|coupon ...]`; with no argument it builds the three variants but not `coupon`.
 - `CoinBox/<variant>/` — generated output:
   - `coin_<variant>.step` — both bodies, lid without the logo.
   - STLs — keyed/snap: `coin_<variant>_tray.stl` + `coin_<variant>_lid_logo.stl`; print_in_place: one assembled `coin_print_in_place_logo.stl` (lid at 90°).
   - `coin_<variant>_logo.glb` — animated assembly.
-  - `coin_<variant>_hinge.png` (hinge close-up) and `coin_<variant>_lid_top.png` (relief of the engraved lid top) previews.
+  - `coin_<variant>_hinge.png` (hinge close-up) and `coin_<variant>_lid_top.png` (relief of the engraved lid top) previews; snap also gets `coin_snap_tray_bottom.png` (the engraved base, seen from below).
 - `CoinBox/coupon/coin_slot_coupon.stl` — coin-fit test print. It's a level slice of the resized tray between `COUPON_Y` (Y −1.2 to 3.8, so 5 mm tall) with all four slots in place, rotated Z-up so it sits flat on the bed. Only the tray is involved; the lid and hinge are not built.
-- `README.md` — GitHub-facing description; embeds the `keyed` hinge PNG and the `snap` lid-top PNG. Update it when variants or output names change.
+- `README.md` — GitHub-facing description; embeds the `keyed` hinge PNG and the `snap` lid-top and tray-bottom PNGs. Update it when variants or output names change.
 - `.codex/` — another tool's local config; git-ignored, not part of the model.
 
 ## Git
