@@ -1,6 +1,6 @@
 # Kia Sorento Coin Box — rod-free hinge
 
-A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray with a hinged lid, about 175 × 48 mm. The original model needs two Ø2.41 mm metal rods for its hinge. This repo replaces them with printed hinges, offered in three variants, and engraves the Kia logo on the lid.
+A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray with a hinged lid, about 175 × 48 mm. The original model needs two Ø2.41 mm metal rods for its hinge. This repo replaces them with printed hinges, offered in three variants. It engraves the Kia logo on the lid and the B3D Labs logo on the tray's base.
 
 ![Keyed hinge close-up](CoinBox/keyed/coin_keyed_hinge.png)
 
@@ -28,9 +28,9 @@ The lid's flat top is plain, with the Kia logo (`Original/KiaLogo.stl`) engraved
 
 The logo is cut into the surface and never raised, so it doesn't affect hinge clearances.
 
-## Tray base (keyed, snap)
+## Tray base
 
-The keyed and snap trays' flat base has the B3D Labs mark (`Original/B3D_Labs.svg`) engraved 0.6 mm deep, 16 × 19 mm. It sits centred between the two middle coin slots, where the floor is about 6 mm thick. It reads correctly when you roll the tray over along its long side, with the top of the logo toward the front. The base is the tray's print face, so the engraving prints as gaps in the first layers. Its 0.83 mm strokes can close up with heavy first-layer squish (elephant's foot). `TRAY_LOGO_H`, `TRAY_LOGO_DEPTH`, `TRAY_LOGO_X` and `TRAY_LOGO_VARIANTS` set its size, depth, position and which variants get it.
+In every variant the tray's flat base has the B3D Labs mark (`Original/B3D_Labs.svg`) engraved 0.6 mm deep, 16 × 19 mm. It sits centred between the two middle coin slots, where the floor is about 6 mm thick. It reads correctly when you roll the tray over along its long side, with the top of the logo toward the front. The base is the tray's print face, so the engraving prints as gaps in the first layers. Its 0.83 mm strokes can close up with heavy first-layer squish (elephant's foot). `TRAY_LOGO_H`, `TRAY_LOGO_DEPTH`, `TRAY_LOGO_X` and `TRAY_LOGO_VARIANTS` set its size, depth, position and which variants get it.
 
 ![Tray base](CoinBox/snap/coin_snap_tray_bottom.png)
 
@@ -38,7 +38,7 @@ The keyed and snap trays' flat base has the B3D Labs mark (`Original/B3D_Labs.sv
 
 ```
 Original/coin.STEP           original model (SolidWorks 2024 export, inches) — never modified
-Original/B3D_Labs.svg        B3D Labs mark, engraved on the keyed and snap trays' base
+Original/B3D_Labs.svg        B3D Labs mark, engraved on the tray's base
 make_rodless_hinge.py        generator + geometric checks (CadQuery)
 CoinBox/<variant>/
   coin_<variant>.step                 both bodies, plain lid (no logo)
@@ -48,7 +48,7 @@ CoinBox/<variant>/
   coin_<variant>_logo.glb             animated assembly (opens / closes)
   coin_<variant>_hinge.png            hinge close-up
   coin_<variant>_lid_top.png          lid top preview (engraved logo)
-  coin_<variant>_tray_bottom.png      keyed / snap: tray base preview (engraved B3D logo)
+  coin_<variant>_tray_bottom.png      tray base preview (engraved B3D logo)
 CoinBox/coupon/
   coin_slot_coupon.stl                coin-fit test: 5 mm slice of the tray, all four slots
 ```

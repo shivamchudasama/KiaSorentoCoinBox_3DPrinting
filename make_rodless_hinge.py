@@ -18,8 +18,8 @@ The lid's flat top has Original/KiaLogo.stl engraved, cut in the CAD lid (the as
 keeps the plain lid). Keyed and snap write coin_<v>_tray.stl and coin_<v>_lid_logo.stl,
 print_in_place writes coin_print_in_place_logo.stl; each variant gets coin_<v>_logo.glb, and
 coin_<v>_lid_top.png previews the engraved top.
-In TRAY_LOGO_VARIANTS (keyed, snap) the tray's flat base has Original/B3D_Labs.svg engraved too, still
-written as coin_<v>_tray.stl (the STEP keeps the plain tray); coin_<v>_tray_bottom.png previews it.
+In TRAY_LOGO_VARIANTS (all three) the tray's flat base has Original/B3D_Labs.svg engraved too, in the
+same tray / assembled STLs as above (the STEP keeps the plain tray); coin_<v>_tray_bottom.png previews it.
 Original/coin.STEP is never modified. Every check prints PASS/FAIL; exit code 1 if any fail.
 """
 import math
@@ -99,7 +99,7 @@ TRAY_LOGO_SVG = HERE / "Original" / "B3D_Labs.svg"   # one path of straight line
 TRAY_LOGO_H = 19.0      # logo height along Z (base is 21.7 deep at X 0); strokes are 4.3% of it
 TRAY_LOGO_DEPTH = 0.6
 TRAY_LOGO_X = 0.0       # logo centre along X: between the middle slots, ~6 mm of floor above
-TRAY_LOGO_VARIANTS = ("keyed", "snap")
+TRAY_LOGO_VARIANTS = ("keyed", "snap", "print_in_place")
 
 # coin slots: four round bores in the tray, numbered -X to +X, each leaning ~8° in X (lean kept).
 # Original (measured perpendicular to the lean): Ø24.86 / 21.82 / 18.52 / 19.66 (US coins + 0.6).
