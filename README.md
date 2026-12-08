@@ -1,6 +1,6 @@
 # Kia Sorento Coin Box — rod-free hinge
 
-A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray with a hinged lid, about 175 × 48 mm. The original model needs two Ø2.41 mm metal rods for its hinge. This repo replaces them with printed hinges, offered in three variants, and adds an optional leather texture or engraved Kia logo to the lid.
+A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray with a hinged lid, about 175 × 48 mm. The original model needs two Ø2.41 mm metal rods for its hinge. This repo replaces them with printed hinges, offered in three variants, and engraves the Kia logo on the lid.
 
 ![Keyed hinge close-up](CoinBox/keyed/coin_keyed_hinge.png)
 
@@ -8,9 +8,9 @@ A 3D-printable coin and mechanical-key holder for the Kia Sorento. It is a tray 
 
 | Variant | How it works | What to print |
 |---|---|---|
-| **keyed** | The lid has flatted pins. They drop into slotted knuckles only while the lid is held open at 45°, and a narrow neck clicks them into place. At any other angle the lid can't come out. | `coin_keyed_tray.stl` + one `coin_keyed_lid_<style>.stl` |
-| **snap** | Round lid pins press through a narrow throat into C-shaped sockets. | `coin_snap_tray.stl` + one `coin_snap_lid_<style>.stl` |
-| **print_in_place** | Cone pins sit in cone sockets with 0.35–0.4 mm clearance. The box prints already assembled, with the lid open at 90°. | one `coin_print_in_place_<style>.stl` |
+| **keyed** | The lid has flatted pins. They drop into slotted knuckles only while the lid is held open at 45°, and a narrow neck clicks them into place. At any other angle the lid can't come out. | `coin_keyed_tray.stl` + `coin_keyed_lid_logo.stl` |
+| **snap** | Round lid pins press through a narrow throat into C-shaped sockets. | `coin_snap_tray.stl` + `coin_snap_lid_logo.stl` |
+| **print_in_place** | Cone pins sit in cone sockets with 0.35–0.4 mm clearance. The box prints already assembled, with the lid open at 90°. | `coin_print_in_place_logo.stl` |
 
 The lid opens to 96° in every variant.
 
@@ -22,15 +22,11 @@ To check the fit with your own coins before printing the whole tray, print `Coin
 
 ## Lid top
 
-The lid's flat top comes in three styles:
+The lid's flat top is plain, with the Kia logo (`Original/KiaLogo.stl`) engraved 0.6 mm deep, 60 × 15 mm, centred and reading from the front. `LOGO_W`, `LOGO_DEPTH` and `LOGO_DZ` set its size, depth and position.
 
-- **grain** — a leather texture of Voronoi pebbles, about 1.5 mm across and 0.35 mm deep.
-- **stitched** — the same grain plus a dashed stitch line 3 mm inside the edge.
-- **logo** — a plain top with the Kia logo (`Original/KiaLogo.stl`) engraved 0.6 mm deep, 60 × 15 mm, centred and reading from the front. `LOGO_W`, `LOGO_DEPTH` and `LOGO_DZ` set its size, depth and position.
+![Lid top](CoinBox/snap/coin_snap_lid_top.png)
 
-![Lid top styles](CoinBox/snap/coin_snap_leather.png)
-
-Every style is cut into the surface and never raised, so none affects hinge clearances. The leather leaves a 2 mm border smooth; to get crisp grain, print the lid with fine layers, around 0.12 mm.
+The logo is cut into the surface and never raised, so it doesn't affect hinge clearances.
 
 ## Files
 
@@ -38,13 +34,13 @@ Every style is cut into the surface and never raised, so none affects hinge clea
 Original/coin.STEP           original model (SolidWorks 2024 export, inches) — never modified
 make_rodless_hinge.py        generator + geometric checks (CadQuery)
 CoinBox/<variant>/
-  coin_<variant>.step                 both bodies, smooth (no texture)
+  coin_<variant>.step                 both bodies, plain lid (no logo)
   coin_<variant>_tray.stl             keyed / snap
-  coin_<variant>_lid_<style>.stl      keyed / snap — style = grain | stitched | logo
-  coin_print_in_place_<style>.stl     print_in_place, assembled
-  coin_<variant>_<style>.glb          animated assembly (opens / closes)
+  coin_<variant>_lid_logo.stl         keyed / snap
+  coin_print_in_place_logo.stl        print_in_place, assembled
+  coin_<variant>_logo.glb             animated assembly (opens / closes)
   coin_<variant>_hinge.png            hinge close-up
-  coin_<variant>_leather.png          lid top preview, all three styles
+  coin_<variant>_lid_top.png          lid top preview (engraved logo)
 CoinBox/coupon/
   coin_slot_coupon.stl                coin-fit test: 5 mm slice of the tray, all four slots
 ```
@@ -64,4 +60,4 @@ python make_rodless_hinge.py keyed snap       # selected variants
 python make_rodless_hinge.py coupon           # coin-fit test slice only (not in the default run)
 ```
 
-Every fit dimension, including pin diameter, socket clearance, keying angle and texture depth, is a constant at the top of the script. Edit them there to tune the hinge for your printer. The script prints PASS/FAIL for each geometric check (interference, clearance, retention, wall thickness) and exits with status 1 if any check fails.
+Every fit dimension, including pin diameter, socket clearance, keying angle and logo depth, is a constant at the top of the script. Edit them there to tune the hinge for your printer. The script prints PASS/FAIL for each geometric check (interference, clearance, retention, wall thickness) and exits with status 1 if any check fails.

@@ -14,12 +14,10 @@ Run with the PowerShell `python` (needs cadquery, trimesh, matplotlib; do not us
     python make_rodless_hinge.py coupon          # coin-fit test slice of the tray only
 Writes CoinBox/<variant>/ (STEP of both bodies, STL per part, animated GLB of the assembly
 showing how it goes together and opens/closes, preview PNG).
-The lid's flat top comes in three styles: `grain` and `stitched` (grain plus a stitch line
-around the panel) are a debossed leather texture in the meshes only (STL and GLB; the STEP
-stays smooth); `logo` is a plain top with Original/KiaLogo.stl engraved, cut in the CAD lid.
-Keyed and snap write coin_<v>_tray.stl and coin_<v>_lid_<style>.stl, print_in_place writes
-coin_print_in_place_<style>.stl; each variant gets coin_<v>_<style>.glb, and
-coin_<v>_leather.png previews all three tops.
+The lid's flat top has Original/KiaLogo.stl engraved, cut in the CAD lid (the assembly STEP
+keeps the plain lid). Keyed and snap write coin_<v>_tray.stl and coin_<v>_lid_logo.stl,
+print_in_place writes coin_print_in_place_logo.stl; each variant gets coin_<v>_logo.glb, and
+coin_<v>_lid_top.png previews the engraved top.
 Original/coin.STEP is never modified. Every check prints PASS/FAIL; exit code 1 if any fail.
 """
 import math
@@ -84,22 +82,8 @@ STL_EDGE = 1.5          # target triangle edge on flat faces (OCC leaves them as
 STL_SAG = 0.01          # lid: curved faces get edges of sqrt(8 * STL_SAG * radius), at least STL_EDGE_MIN
 STL_EDGE_MIN = 0.2
 
-# lid top styles, all cut in only, so the lid's outer envelope (and every hinge clearance above)
-# is unchanged: leather texture (mesh only) or a plain top with the Kia logo engraved
-STYLES = ("grain", "stitched", "logo")
-LEATHER = ("grain", "stitched")
-TEX_CELL = 1.5          # mean pebble size
-TEX_DEPTH = 0.35        # crease depth
-TEX_CREASE_W = 0.45     # crease width at half depth
-TEX_EDGE = 0.25         # target triangle edge on the textured face
-TEX_MARGIN = 2.0        # smooth flat border inside the face edge
-TEX_FADE = 1.0          # ramp from the flat border to full grain
-TEX_SEED = 7
-TEX_MIN_WALL = 1.5      # material left under the texture
-STITCH_INSET = 3.0      # stitch line distance from the face edge
-STITCH_LEN, STITCH_GAP = 2.0, 1.2
-STITCH_W = 0.6
-STITCH_DEPTH = 0.45
+# lid top: the Kia logo engraved, cut in only, so the lid's outer envelope (and every hinge
+# clearance above) is unchanged
 LOGO_STL = HERE / "Original" / "KiaLogo.stl"   # flat extrusion of the logo outline (20.1 x 5.0 x 0.6)
 LOGO_W = 60.0           # engraved logo width along X (lid top is 163 x 42)
 LOGO_DEPTH = 0.6
@@ -1053,9 +1037,8 @@ def mesh_part(shape, name):
     long slivers that viewers shade as wedge-shaped facets (about 3 min per tray)."""
     import numpy as np
     import trimesh
-    V, F, fid = surface_mesh(shape)
+    V, F, _ = surface_mesh(shape)
     m = trimesh.Trimesh(V, F, process=False)
-    m.metadata["fid"] = fid  # B-rep face of each triangle, for leather()
     rng = np.random.default_rng(0)
     dv = max(cad_distance(shape, V[rng.choice(len(V), 150, replace=False)]))
     dc = cad_distance(shape, m.triangles_center[rng.choice(len(F), 300, replace=False)])
@@ -1068,7 +1051,7 @@ def mesh_part(shape, name):
     return m
 
 
-# ---- leather texture (mesh only) --------------------------------------------------
+# ---- engraved logo (CAD) ----------------------------------------------------------
 def lid_frame(pose):
     """Rotation matrix of rot(·, pose): closed-lid coordinates -> lid opened `pose`°,
     about the hinge axis (subtract the axis point first)."""
@@ -1086,209 +1069,6 @@ def top_faces(shape, pose):
     return [i for i, f in cand if abs(f.Center().dot(n) - h) < 1e-3]
 
 
-def pebble_seeds():
-    """Jittered-grid Voronoi seeds over the whole lid (fixed, so every variant gets the same grain)."""
-    import numpy as np
-    rng = np.random.default_rng(TEX_SEED)
-    g = np.stack(np.meshgrid(np.arange(-95, 95, TEX_CELL), np.arange(-35, 35, TEX_CELL)), -1).reshape(-1, 2)
-    return g + TEX_CELL * (0.5 + rng.uniform(-0.4, 0.4, g.shape))
-
-
-def crease(xz, seeds, soft):
-    """Distance to the border of the Voronoi cell each point is in: a soft minimum over the
-    bisectors with the next seeds, so it has no kinks inside a cell (a hard minimum leaves
-    pyramid-like ridges from the cell corners to the seed)."""
-    import numpy as np
-    from scipy.spatial import cKDTree
-    d, i = cKDTree(seeds).query(xz, k=7)
-    gap = np.linalg.norm(seeds[i[:, 1:]] - seeds[i[:, :1]], axis=2)
-    e = (d[:, 1:] ** 2 - d[:, :1] ** 2) / (2 * gap)
-    m = e.min(1)
-    return np.clip(m - soft * np.log(np.exp(-(e - m[:, None]) / soft).sum(1)), 0, None)
-
-
-def smoothstep(t):
-    import numpy as np
-    t = np.clip(t, 0, 1)
-    return t * t * (3 - 2 * t)
-
-
-def leather_depth(xz, outline, stitched):
-    """Deboss depth (mm, >= 0) at closed-lid (x, z) points inside the top-face outline.
-    Pebbles are Voronoi cells with rounded tops: a crease along the cell borders, its depth
-    varying smoothly over the face (65-100 %), easing into a shallow shoulder; faded out
-    towards the face edge. `stitched` adds rounded stitch dashes STITCH_INSET inside the edge,
-    in a smooth band like a seam."""
-    import numpy as np
-    import shapely
-    from scipy.spatial import cKDTree
-    w = TEX_CREASE_W / 2 / math.sqrt(math.log(2))      # Gaussian width giving TEX_CREASE_W at half depth
-    e = crease(xz, pebble_seeds(), 0.12)
-    c = np.exp(-(e / w) ** 2)
-    shoulder = (1 - np.clip(e / (0.45 * TEX_CELL), 0, 1)) ** 2
-    rng = np.random.default_rng(TEX_SEED + 1)
-    wave = sum(np.cos(xz @ (2 * math.pi / lam * np.array([math.cos(a), math.sin(a)])) + ph)
-               for lam, a, ph in zip(rng.uniform(3, 9, 6), rng.uniform(0, math.pi, 6), rng.uniform(0, 2 * math.pi, 6)))
-    r = 0.825 + 0.175 * np.clip(wave / 3, -1, 1)
-    depth = TEX_DEPTH * (r * c + (1 - c) * 0.3 * shoulder)
-    pts = shapely.points(xz)
-    depth *= smoothstep((shapely.distance(outline.boundary, pts) - TEX_MARGIN) / TEX_FADE)
-    if stitched:
-        ring = outline.buffer(-STITCH_INSET).exterior
-        depth *= smoothstep((shapely.distance(ring, pts) - STITCH_W) / STITCH_W)
-        n = max(1, round(ring.length / (STITCH_LEN + STITCH_GAP)))
-        pitch = ring.length / n
-        s = np.concatenate([k * pitch + np.linspace(0, STITCH_LEN, int(STITCH_LEN / 0.05) + 1) for k in range(n)])
-        line = np.array([(p.x, p.y) for p in shapely.line_interpolate_point(ring, s)])
-        d, _ = cKDTree(line).query(xz)
-        depth = np.maximum(depth, STITCH_DEPTH * np.sqrt(np.clip(1 - (2 * d / STITCH_W) ** 2, 0, 1)))
-    return depth
-
-
-def top_outline(m, top, pose):
-    """The top face outline in closed-lid (x, z), from the mesh boundary of the top triangles."""
-    import numpy as np
-    from shapely import LineString
-    from shapely.ops import polygonize
-    Ft = m.faces[top]
-    e = np.sort(np.concatenate([Ft[:, [0, 1]], Ft[:, [1, 2]], Ft[:, [2, 0]]]), axis=1)
-    u, cnt = np.unique(e, axis=0, return_counts=True)
-    A = np.array([0, H.ay, H.az])
-    xz = ((m.vertices - A) @ lid_frame(pose) + A)[:, [0, 2]]
-    return max(polygonize([LineString(xz[b]) for b in u[cnt == 1]]), key=lambda p: p.area)
-
-
-def leather(m, shape, pose, stitched, label):
-    """Texture the flat top of the lid mesh `m` (from mesh_part).
-
-    Each top-face triangle is split into k x k sub-triangles (edge ~TEX_EDGE); the non-top
-    triangles along the face outline are fanned from their centroid through the new outline
-    points, so the mesh stays closed. Top vertices then move inwards by leather_depth(); the
-    outline lies in the flat border and stays put. Returns the textured mesh, the volume taken
-    out and the outline."""
-    import numpy as np
-    import shapely
-    import trimesh
-    V0, F0, fid = m.vertices, m.faces, m.metadata["fid"]
-    top = np.isin(fid, top_faces(shape, pose))
-    outline = top_outline(m, top, pose)
-    R, A = lid_frame(pose), np.array([0, H.ay, H.az])
-    n = R @ [0, 1, 0]
-    Ft = F0[top]
-    # one k for all (shared edges must split alike), from the typical edge, not the odd long one
-    k = math.ceil(np.percentile(np.linalg.norm(V0[Ft][:, [1, 2, 0]] - V0[Ft], axis=2), 90) / TEX_EDGE)
-
-    # sub-triangle template over grid points (i, j), i + j <= k, at a + i/k (b - a) + j/k (c - a)
-    ij = [(i, j) for i in range(k + 1) for j in range(k + 1 - i)]
-    loc = {p: q for q, p in enumerate(ij)}
-    tpl = []
-    for i in range(k):
-        for j in range(k - i):
-            tpl.append((loc[i, j], loc[i + 1, j], loc[i, j + 1]))
-            if i + j < k - 1:
-                tpl.append((loc[i + 1, j], loc[i + 1, j + 1], loc[i, j + 1]))
-    tpl = np.array(tpl)
-    inner = [q for q, (i, j) in enumerate(ij) if i > 0 and j > 0 and i + j < k]
-    bi = np.array([ij[q] for q in inner], float) / k
-
-    pts, epts = [V0], {}
-    count = [len(V0)]
-
-    def add(p):
-        pts.append(p)
-        first = count[0]
-        count[0] += len(p)
-        return first
-
-    def edge_pt(u, v, t):
-        """t-th of the k - 1 points along mesh edge u -> v, shared by both triangles on it."""
-        key = (u, v, t) if u < v else (v, u, k - t)
-        if key not in epts:
-            a, b, s = key
-            epts[key] = add((V0[a] + s / k * (V0[b] - V0[a]))[None])
-        return epts[key]
-
-    a_, b_, c_ = V0[Ft[:, 0]], V0[Ft[:, 1]], V0[Ft[:, 2]]
-    interior = a_[:, None] + bi[None, :, :1] * (b_ - a_)[:, None] + bi[None, :, 1:] * (c_ - a_)[:, None]
-    base = add(interior.reshape(-1, 3))
-    sub = []
-    for t, (a, b, c) in enumerate(Ft):
-        g = np.empty(len(ij), np.int64)
-        g[inner] = base + t * len(inner) + np.arange(len(inner))
-        for q, (i, j) in enumerate(ij):
-            if i + j == 0:
-                g[q] = a
-            elif i == k:
-                g[q] = b
-            elif j == k:
-                g[q] = c
-            elif j == 0:
-                g[q] = edge_pt(a, b, i)
-            elif i == 0:
-                g[q] = edge_pt(a, c, j)
-            elif i + j == k:
-                g[q] = edge_pt(b, c, j)
-        sub.append(g[tpl])
-    sub = np.concatenate(sub)
-
-    # fan the outline neighbours through the new points on their shared edge
-    split = {(u, v) for u, v, _ in epts}
-    rest, fans = [], []
-    for f in F0[~top]:
-        if not any((min(f[j], f[j - 2]), max(f[j], f[j - 2])) in split for j in range(3)):
-            rest.append(f)
-            continue
-        ring = []
-        for j in range(3):
-            p, q = f[j], f[(j + 1) % 3]
-            ring.append(p)
-            if (min(p, q), max(p, q)) in split:
-                ring += [edge_pt(p, q, t) for t in range(1, k)]
-        cen = add(V0[f].mean(0)[None])
-        fans += [(cen, ring[j], ring[(j + 1) % len(ring)]) for j in range(len(ring))]
-    P = np.concatenate(pts)
-    F = np.concatenate([np.array(rest), np.array(fans), sub])
-
-    # displace along -n, in the closed lid's (x, z)
-    tv = np.unique(sub)
-    xz = ((P[tv] - A) @ R + A)[:, [0, 2]]
-    d = np.zeros(len(P))
-    d[tv] = leather_depth(xz, outline, stitched)
-    tri = P[sub]
-    se = np.linalg.norm(tri[:, [1, 2, 0]] - tri, axis=2)
-    removed = (np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1) / 2
-               * d[sub].mean(1)).sum()
-    smooth_top = P[tv].copy()
-    P = P - d[:, None] * n
-    tex = trimesh.Trimesh(P, F, process=False)
-
-    dist = shapely.distance(outline.boundary, shapely.points(xz))
-    edge = dist < TEX_MARGIN
-    lim = max(TEX_DEPTH, STITCH_DEPTH if stitched else 0)
-    check(tex.is_watertight and tex.is_winding_consistent and d.max() <= lim + 1e-9 and not d[tv][edge].any(),
-          f"{label}: leather texture - {len(sub)} top triangles (edge mean {se.mean():.2f} / max {se.max():.2f} mm), "
-          f"depth max {d.max():.2f} mm, {edge.sum()} vertices in the {TEX_MARGIN:.0f} mm border unmoved, "
-          f"{removed:.0f} mm3 removed, watertight={tex.is_watertight}")
-    # wall left under the texture: rays down from the smooth top through the smooth lid
-    rng = np.random.default_rng(0)
-    deep = np.flatnonzero(d[tv] > 0)
-    near = deep[dist[deep] < TEX_MARGIN + TEX_FADE + 1]
-    pick = np.concatenate([rng.choice(deep, min(3000, len(deep)), replace=False),
-                           rng.choice(near, min(2000, len(near)), replace=False)])
-    o = smooth_top[pick] - 1e-3 * n
-    loc_, ray, _ = m.ray.intersects_location(o, np.tile(-n, (len(o), 1)), multiple_hits=True)
-    thick = np.full(len(o), np.inf)
-    np.minimum.at(thick, ray, np.linalg.norm(loc_ - o[ray], axis=1) + 1e-3)
-    wall = thick - d[tv][pick]
-    i = int(np.argmin(wall))
-    x, z = xz[pick[i]]
-    check(wall.min() >= TEX_MIN_WALL,
-          f"{label}: wall under the texture >= {TEX_MIN_WALL} mm (min {wall.min():.2f} mm at x={x:.1f} z={z:.1f}, "
-          f"{len(o)} rays)")
-    return tex, removed, outline
-
-
-# ---- engraved logo (CAD) ----------------------------------------------------------
 def logo_outline(lid):
     """The logo of LOGO_STL as a closed-lid (x, z) polygon, LOGO_W wide, centred on the lid's
     flat top (plus LOGO_DZ) and reading from the front, with the hinge behind it: the STL's
@@ -1374,9 +1154,8 @@ TIMELINES = {
           (4.6, MAX_OPEN, 0), (5.2, MAX_OPEN, 0), (6.0, PIP_POSE, 0)]),
         ("open/close", OPEN_CLOSE)],
 }
-GLB_SHARP = 60          # textured lid: shade smoothly across edges flatter than this (the grain's
-                        # creases stay below; the stitch walls and the body's edges stay crisp)
-GLB_SHARP_TRAY = 30     # tray: no grain, so its 45° lead-ins and chamfers stay crisp too
+GLB_SHARP = 60          # lid: shade smoothly across edges flatter than this
+GLB_SHARP_TRAY = 30     # tray: lower, so its 45° lead-ins and chamfers stay crisp too
 GLB_FPS = 30
 
 
@@ -1404,7 +1183,7 @@ def lid_quat(angle):
 def write_glb(path, tray, lid, timelines, lid_mesh):
     """Tray mesh + lid mesh under a pivot node on the hinge axis; the animations rotate and
     lift that pivot. Units are metres, +Y up, as glTF expects (the model is already Y-up).
-    `tray` is the tray's STL mesh; the lid is `lid_mesh`, the textured closed-lid mesh
+    `tray` is the tray's STL mesh; the lid is `lid_mesh`, the engraved closed-lid mesh
     (`lid`, its CAD body, is the reference for check_glb)."""
     import json
     import struct
@@ -1539,84 +1318,63 @@ def export(name, tray, lid, pose):
     tray_m = mesh_part(tray, "tray")
     if not pip:
         write_stl(d / f"coin_{name}_tray.stl", [(tray_m, tray.Volume())])
-    lid_m = mesh_part(lid_pose, "lid")
-    for style in STYLES:
-        if style == "logo":
-            eng = engrave_logo(lid)
-            eng = rot(eng, pose) if pip else eng
-            tex = mesh_part(eng, "lid logo")
-            lid_part = [(tex, eng.Volume())]
-        else:
-            tex, removed, outline = leather(lid_m, lid_pose, pose if pip else 0, style == "stitched", f"lid {style}")
-            lid_part = [(tex, lid_pose.Volume() - removed)]
-        if pip:
-            write_stl(d / f"coin_{name}_{style}.stl", [(tray_m, tray.Volume())] + lid_part)
-            # the GLB animates the lid from closed: turn the print-pose mesh back
-            A = np.array([0, H.ay, H.az])
-            tex = trimesh.Trimesh((tex.vertices - A) @ lid_frame(pose) + A, tex.faces, process=False)
-        else:
-            write_stl(d / f"coin_{name}_lid_{style}.stl", lid_part)
-        write_glb(d / f"coin_{name}_{style}.glb", tray_m, lid, TIMELINES[name], tex)
+    eng = engrave_logo(lid)
+    eng = rot(eng, pose) if pip else eng
+    lid_m = mesh_part(eng, "lid logo")
+    lid_part = [(lid_m, eng.Volume())]
+    if pip:
+        write_stl(d / f"coin_{name}_logo.stl", [(tray_m, tray.Volume())] + lid_part)
+        # the GLB animates the lid from closed: turn the print-pose mesh back
+        A = np.array([0, H.ay, H.az])
+        lid_m = trimesh.Trimesh((lid_m.vertices - A) @ lid_frame(pose) + A, lid_m.faces, process=False)
+    else:
+        write_stl(d / f"coin_{name}_lid_logo.stl", lid_part)
+    write_glb(d / f"coin_{name}_logo.glb", tray_m, lid, TIMELINES[name], lid_m)
     render(d / f"coin_{name}_hinge.png", tray, lid, name, pose)
-    render_leather(d / f"coin_{name}_leather.png", outline, logo_outline(lid)[0], name)
+    render_top(d / f"coin_{name}_lid_top.png", lid, name)
 
 
-def render_leather(path, outline, logo, name):
-    """Shaded relief of each top style's depth map on the lid top: whole face and a close-up
-    (front corner for the leather, the logo for the engraving)."""
+def render_top(path, lid, name):
+    """Shaded relief of the engraved logo on the lid top, as read from above with the front
+    edge at the bottom: the whole top face and a close-up of the logo."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
     import shapely
 
-    def relief(x0, x1, z0, z1, res, style):
-        xs, zs = np.arange(x0, x1, res), np.arange(z0, z1, res)
-        X, Z = np.meshgrid(xs, zs)
-        inside = shapely.contains_xy(outline, X, Z)
+    logo = logo_outline(lid)[0]
+    faces = [lid.Faces()[i] for i in top_faces(lid, 0)]
+    outline = shapely.union_all([shapely.Polygon([(p.x, p.z) for p in f.outerWire().positions(np.linspace(0, 1, 2000))])
+                                 for f in faces])
+
+    def relief(x0, x1, z0, z1, res):
+        X, Z = np.meshgrid(np.arange(x0, x1, res), np.arange(z0, z1, res))
         h = np.zeros(X.shape)
-        if style == "logo":
-            h[shapely.contains_xy(logo, X, Z)] = -LOGO_DEPTH
-        else:
-            h[inside] = -leather_depth(np.c_[X[inside], Z[inside]], outline, style == "stitched")
+        h[shapely.contains_xy(logo, X, Z)] = -LOGO_DEPTH
         gz, gx = np.gradient(h, res)
         n = np.dstack([-gx, -gz, np.ones_like(h)])
         n /= np.linalg.norm(n, axis=2, keepdims=True)
         shade = 0.25 + 0.75 * np.clip(n @ (np.array([-0.5, 0.6, 0.62]) / np.linalg.norm([-0.5, 0.6, 0.62])), 0, 1)
-        rgb = np.outer(shade, LEATHER_RGB).reshape(*h.shape, 3).clip(0, 1)
-        if style == "logo":
-            rgb[h < 0] *= 0.6   # the engraving's floor is flat: shade it, or it reads as the top
-        rgb[~inside] = 1
+        rgb = np.outer(shade, TOP_RGB).reshape(*h.shape, 3).clip(0, 1)
+        rgb[h < 0] *= 0.6   # the engraving's floor is flat: shade it, or it reads as the top
+        rgb[~shapely.contains_xy(outline, X, Z)] = 1
         return rgb, (x0, x1, z0, z1)
 
-    b = outline.bounds
-    rows = len(STYLES)
-    fig = plt.figure(figsize=(16, 4.5 * rows))
-    for row, style in enumerate(STYLES):
-        ax = fig.add_subplot(rows, 3, (3 * row + 1, 3 * row + 2))
-        # leather: +Z up, i.e. seen from below; the logo is drawn as read from above, from the front
-        # (+X right, -Z up), or it would show mirrored
-        org, where = ("upper", "seen from above, front edge at bottom") if style == "logo" else ("lower", "front edge at top")
-        img, ext = relief(b[0], b[2], b[1], b[3], 0.08, style)
-        ax.imshow(img, origin=org, extent=ext)
-        ax.set_title(f"{style}: whole top face ({b[2] - b[0]:.0f} x {b[3] - b[1]:.0f} mm, {where})")
-        ax.set_axis_off()
-        ax = fig.add_subplot(rows, 3, 3 * row + 3)
-        if style == "logo":
-            lb = logo.bounds
-            img, ext = relief(lb[0] - 2, lb[2] + 2, lb[1] - 2, lb[3] + 2, 0.03, style)
-            ax.imshow(img, origin=org, extent=ext)
-            ax.set_title(f"logo, read from the front: {lb[2] - lb[0]:.0f} x {lb[3] - lb[1]:.0f} mm, "
-                         f"{LOGO_DEPTH} mm deep")
-        else:
-            z1 = outline.intersection(shapely.box(b[2] - 20, b[1], b[2], b[3])).bounds[3]
-            img, ext = relief(b[2] - 20, b[2] + 0.5, z1 - 14, z1 + 0.5, 0.03, style)
-            ax.imshow(img, origin="lower", extent=ext)
-            ax.set_title(f"{style}: front +X corner, 20 x 14 mm")
-        ax.set_axis_off()
-    fig.suptitle(f"{name}: lid top - leather pebble {TEX_CELL} mm, crease {TEX_DEPTH} mm deep, "
-                 f"{TEX_MARGIN:.0f} mm smooth border, stitches {STITCH_LEN}/{STITCH_GAP} mm; "
-                 f"logo engraved {LOGO_DEPTH} mm")
+    # +X right, -Z up (origin "upper"): read from above, from the front, or it would show mirrored
+    b, lb = outline.bounds, logo.bounds
+    fig = plt.figure(figsize=(16, 4.5))
+    ax = fig.add_subplot(1, 3, (1, 2))
+    img, ext = relief(b[0], b[2], b[1], b[3], 0.08)
+    ax.imshow(img, origin="upper", extent=ext)
+    ax.set_title(f"whole top face ({b[2] - b[0]:.0f} x {b[3] - b[1]:.0f} mm, seen from above, front edge at bottom)")
+    ax.set_axis_off()
+    ax = fig.add_subplot(1, 3, 3)
+    img, ext = relief(lb[0] - 2, lb[2] + 2, lb[1] - 2, lb[3] + 2, 0.03)
+    ax.imshow(img, origin="upper", extent=ext)
+    ax.set_title(f"logo, read from the front: {lb[2] - lb[0]:.0f} x {lb[3] - lb[1]:.0f} mm, {LOGO_DEPTH} mm deep")
+    ax.set_axis_off()
+    fig.suptitle(f"{name}: lid top - Kia logo engraved {LOGO_DEPTH} mm")
     fig.tight_layout()
     fig.savefig(path, dpi=110)
     plt.close(fig)
@@ -1624,7 +1382,7 @@ def render_leather(path, outline, logo, name):
 
 
 TRAY_RGB, LID_RGB = (0.62, 0.68, 0.74), (0.90, 0.58, 0.28)
-LEATHER_RGB = (0.55, 0.42, 0.33)
+TOP_RGB = (0.55, 0.42, 0.33)
 
 
 def render(path, tray, lid, name, pose):
